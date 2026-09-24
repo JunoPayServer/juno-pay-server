@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -18,7 +19,7 @@ import (
 )
 
 const (
-	defaultJunocashVersion = "0.9.12"
+	defaultJunocashVersion = "0.9.13"
 	defaultRPCUser         = "rpcuser"
 	defaultRPCPassword     = "rpcpass"
 )
@@ -38,6 +39,7 @@ func StartJunocashd(ctx context.Context) (*Junocashd, error) {
 	rpcPass := defaultRPCPassword
 
 	req := testcontainers.ContainerRequest{
+		Name:          testContainerName("junopay-test-junocashd"),
 		ImagePlatform: "linux/amd64",
 		FromDockerfile: testcontainers.FromDockerfile{
 			Context:    repoRoot(),
@@ -56,6 +58,9 @@ func StartJunocashd(ctx context.Context) (*Junocashd, error) {
 			"JUNO_RPC_USER": rpcUser,
 			"JUNO_RPC_PASS": rpcPass,
 			"JUNO_RPC_PORT": "8232",
+		},
+		Labels: map[string]string{
+			"com.junopayserver.test.role": "junocashd-regtest",
 		},
 		ExposedPorts: []string{"8232/tcp"},
 		Cmd: []string{
@@ -101,11 +106,11 @@ func StartJunocashd(ctx context.Context) (*Junocashd, error) {
 
 	j := &Junocashd{
 		ContainerID: c.GetContainerID(),
-		RPCURL:      fmt.Sprintf("http://%s:%s", host, rpcPort.Port()),
 		RPCUser:     rpcUser,
 		RPCPassword: rpcPass,
 		c:           c,
 	}
+	j.RPCURL = containerRPCURL(host, rpcPort.Port())
 
 	if err := waitForRPCReady(ctx, j); err != nil {
 		_ = c.Terminate(ctx)
@@ -120,6 +125,35 @@ func (j *Junocashd) Terminate(ctx context.Context) error {
 		return nil
 	}
 	return j.c.Terminate(ctx)
+}
+
+func (j *Junocashd) Restart(ctx context.Context) error {
+	if j == nil || j.c == nil {
+		return fmt.Errorf("junocashd container not started")
+	}
+
+	timeout := 30 * time.Second
+	if err := j.c.Stop(ctx, &timeout); err != nil {
+		return fmt.Errorf("stop junocashd: %w", err)
+	}
+	if err := j.c.Start(ctx); err != nil {
+		return fmt.Errorf("start junocashd: %w", err)
+	}
+
+	host, err := j.c.Host(ctx)
+	if err != nil {
+		return fmt.Errorf("junocashd host: %w", err)
+	}
+	rpcPort, err := j.c.MappedPort(ctx, nat.Port("8232/tcp"))
+	if err != nil {
+		return fmt.Errorf("junocashd RPC port: %w", err)
+	}
+	j.RPCURL = containerRPCURL(host, rpcPort.Port())
+	if err := waitForRPCReady(ctx, j); err != nil {
+		return fmt.Errorf("wait for junocashd RPC: %w", err)
+	}
+
+	return nil
 }
 
 func (j *Junocashd) CLI(ctx context.Context, args ...string) ([]byte, []byte, error) {
@@ -161,6 +195,17 @@ func repoRoot() string {
 		return "."
 	}
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", ".."))
+}
+
+func containerRPCURL(host, port string) string {
+	if host == "localhost" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
+}
+
+func testContainerName(prefix string) string {
+	return fmt.Sprintf("%s-%d-%d", prefix, os.Getpid(), time.Now().UnixNano())
 }
 
 func waitForRPCReady(ctx context.Context, jd *Junocashd) error {

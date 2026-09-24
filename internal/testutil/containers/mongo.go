@@ -33,9 +33,13 @@ func StartMongoReplicaSet(ctx context.Context) (*Mongo, error) {
 	port := nat.Port(portStr + "/tcp")
 
 	req := testcontainers.ContainerRequest{
+		Name:          testContainerName("junopay-test-mongo"),
 		Image:         "mongo:7.0.15",
 		ImagePlatform: "linux/amd64",
-		ExposedPorts:  []string{string(port)},
+		Labels: map[string]string{
+			"com.junopayserver.test.role": "mongo",
+		},
+		ExposedPorts: []string{string(port)},
 		Cmd: []string{
 			"mongod",
 			"--replSet", "rs0",

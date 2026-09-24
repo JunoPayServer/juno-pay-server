@@ -22,8 +22,12 @@ func StartPostgres(ctx context.Context) (*Postgres, error) {
 	db := "juno_pay"
 
 	req := testcontainers.ContainerRequest{
+		Name:          testContainerName("junopay-test-postgres"),
 		Image:         "postgres:16.4-alpine",
 		ImagePlatform: "linux/amd64",
+		Labels: map[string]string{
+			"com.junopayserver.test.role": "postgres",
+		},
 		Env: map[string]string{
 			"POSTGRES_USER":     user,
 			"POSTGRES_PASSWORD": pass,

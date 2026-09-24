@@ -5,6 +5,7 @@ package containers
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,7 +18,7 @@ import (
 )
 
 const (
-	defaultJunocashVersion = "0.9.12"
+	defaultJunocashVersion = "0.9.13"
 	defaultRPCUser         = "rpcuser"
 	defaultRPCPassword     = "rpcpass"
 )
@@ -37,6 +38,7 @@ func StartJunocashd(ctx context.Context) (*Junocashd, error) {
 	rpcPass := defaultRPCPassword
 
 	req := testcontainers.ContainerRequest{
+		Name:          testContainerName("juno-sdk-test-junocashd"),
 		ImagePlatform: "linux/amd64",
 		FromDockerfile: testcontainers.FromDockerfile{
 			Context:    repoRoot(),
@@ -48,6 +50,9 @@ func StartJunocashd(ctx context.Context) (*Junocashd, error) {
 				opts.Platform = "linux/amd64"
 				opts.Version = build.BuilderBuildKit
 			},
+		},
+		Labels: map[string]string{
+			"com.junopayserver.test.role": "junocashd-regtest",
 		},
 		ExposedPorts: []string{"8232/tcp"},
 		Cmd: []string{
@@ -95,7 +100,7 @@ func StartJunocashd(ctx context.Context) (*Junocashd, error) {
 
 	return &Junocashd{
 		ContainerID: c.GetContainerID(),
-		RPCURL:      fmt.Sprintf("http://%s:%s", host, rpcPort.Port()),
+		RPCURL:      containerRPCURL(host, rpcPort.Port()),
 		RPCUser:     rpcUser,
 		RPCPassword: rpcPass,
 		c:           c,
@@ -115,4 +120,15 @@ func repoRoot() string {
 		return "."
 	}
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", ".."))
+}
+
+func containerRPCURL(host, port string) string {
+	if host == "localhost" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
+}
+
+func testContainerName(prefix string) string {
+	return fmt.Sprintf("%s-%d-%d", prefix, os.Getpid(), time.Now().UnixNano())
 }

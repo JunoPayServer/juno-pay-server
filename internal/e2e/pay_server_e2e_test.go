@@ -5,18 +5,25 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/JunoPayServer/juno-pay-server/internal/domain"
 	"github.com/JunoPayServer/juno-pay-server/internal/scanclient"
 	"github.com/JunoPayServer/juno-pay-server/internal/testutil"
 	"github.com/JunoPayServer/juno-pay-server/internal/testutil/containers"
@@ -31,6 +38,13 @@ func TestPayServer_DepositFlow_E2E(t *testing.T) {
 		t.Fatalf("StartJunocashd: %v", err)
 	}
 	defer func() { _ = jd.Terminate(context.Background()) }()
+	var networkInfo struct {
+		Subversion string `json:"subversion"`
+	}
+	mustCLIJSON(t, ctx, jd, &networkInfo, "getnetworkinfo")
+	if networkInfo.Subversion != "/Junocash:0.9.13/" {
+		t.Fatalf("unexpected node subversion: %q", networkInfo.Subversion)
+	}
 
 	_, merchantUA, merchantUFVK := mustCreateWalletAndUFVK(t, ctx, jd)
 	uaHRP := strings.SplitN(merchantUA, "1", 2)[0]
@@ -53,17 +67,20 @@ func TestPayServer_DepositFlow_E2E(t *testing.T) {
 	scanURL := "http://127.0.0.1:" + strconv.Itoa(scanPort)
 
 	scanDBPath := filepath.Join(t.TempDir(), "scan-db")
-	scanProc, err := testutil.StartProcess(ctx, scanBin, []string{
-		"-listen", "127.0.0.1:" + strconv.Itoa(scanPort),
-		"-db-driver", "rocksdb",
-		"-db-path", scanDBPath,
-		"-rpc-url", jd.RPCURL,
-		"-rpc-user", jd.RPCUser,
-		"-rpc-pass", jd.RPCPassword,
-		"-ua-hrp", uaHRP,
-		"-poll-interval", "100ms",
-		"-confirmations", "100",
-	}, nil)
+	scanArgs := func() []string {
+		return []string{
+			"-listen", "127.0.0.1:" + strconv.Itoa(scanPort),
+			"-db-driver", "rocksdb",
+			"-db-path", scanDBPath,
+			"-rpc-url", jd.RPCURL,
+			"-rpc-user", jd.RPCUser,
+			"-rpc-pass", jd.RPCPassword,
+			"-ua-hrp", uaHRP,
+			"-poll-interval", "100ms",
+			"-confirmations", "100",
+		}
+	}
+	scanProc, err := testutil.StartProcess(ctx, scanBin, scanArgs(), nil)
 	if err != nil {
 		t.Fatalf("StartProcess(juno-scan): %v", err)
 	}
@@ -96,6 +113,8 @@ func TestPayServer_DepositFlow_E2E(t *testing.T) {
 		"JUNO_PAY_ADDR":           "127.0.0.1:" + strconv.Itoa(payPort),
 		"JUNO_PAY_ADMIN_PASSWORD": "pw",
 		"JUNO_PAY_DATA_DIR":       dataDir,
+		"JUNO_PAY_STORE_DRIVER":   "sqlite",
+		"JUNO_PAY_STORE_PREFIX":   "",
 		"JUNO_PAY_TOKEN_KEY_HEX":  hex.EncodeToString(keyRaw[:]),
 		"JUNO_CASHD_RPC_URL":      jd.RPCURL,
 		"JUNO_CASHD_RPC_USER":     jd.RPCUser,
@@ -123,6 +142,62 @@ func TestPayServer_DepositFlow_E2E(t *testing.T) {
 	merchantID := mustAdminCreateMerchant(t, ctx, client, payURL, "acme")
 	mustAdminSetWallet(t, ctx, client, payURL, merchantID, "w1", merchantUFVK, uaHRP)
 	apiKey := mustAdminCreateAPIKey(t, ctx, client, payURL, merchantID)
+
+	const webhookSecret = "regtest-webhook-secret"
+	type receipt struct {
+		event    domain.CloudEvent
+		body     []byte
+		accepted bool
+	}
+	confirmed := make(chan receipt, 100)
+	var acceptConfirmed atomic.Bool
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read webhook: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mac := hmac.New(sha256.New, []byte(webhookSecret))
+		_, _ = mac.Write(body)
+		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/cloudevents+json" ||
+			r.Header.Get("X-Juno-Signature") != "sha256="+hex.EncodeToString(mac.Sum(nil)) {
+			t.Error("invalid webhook method, content type, or signature")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var event domain.CloudEvent
+		if err := json.Unmarshal(body, &event); err != nil {
+			t.Errorf("decode webhook: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if event.Type == string(domain.InvoiceEventDepositConfirmed) {
+			accepted := acceptConfirmed.Load()
+			select {
+			case confirmed <- receipt{event: event, body: body, accepted: accepted}:
+			case <-ctx.Done():
+				return
+			}
+			if !accepted {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer webhook.Close()
+	var sink struct {
+		SinkID string `json:"sink_id"`
+	}
+	mustPayJSON(t, ctx, client, http.MethodPost, payURL+"/v1/admin/event-sinks", map[string]any{
+		"merchant_id": merchantID,
+		"kind":        "webhook",
+		"config":      map[string]any{"url": webhook.URL, "secret": webhookSecret},
+	}, http.StatusCreated, &sink)
+	if sink.SinkID == "" {
+		t.Fatal("missing webhook sink ID")
+	}
 
 	invoiceID, invoiceToken, invoiceAddr := mustCreateInvoice(t, ctx, payURL, apiKey)
 	if !strings.HasPrefix(invoiceAddr, uaHRP+"1") {
@@ -152,6 +227,254 @@ func TestPayServer_DepositFlow_E2E(t *testing.T) {
 	mustCLI(t, ctx, jd, "generate", "4") // merchant required_confirmations=5
 
 	mustWaitInvoiceConfirmed(t, ctx, payURL, invoiceID, invoiceToken, 1_000_000)
+
+	var failed receipt
+	select {
+	case failed = <-confirmed:
+	case <-time.After(30 * time.Second):
+		t.Fatal("confirmed webhook not attempted")
+	}
+	var eventData struct {
+		InvoiceID  string `json:"invoice_id"`
+		MerchantID string `json:"merchant_id"`
+		Deposit    struct {
+			WalletID  string `json:"wallet_id"`
+			TxID      string `json:"txid"`
+			AmountZat int64  `json:"amount_zat"`
+		} `json:"deposit"`
+	}
+	if err := json.Unmarshal(failed.event.Data, &eventData); err != nil {
+		t.Fatalf("decode confirmed event data: %v", err)
+	}
+	if failed.accepted || failed.event.ID == "" || failed.event.SpecVersion != "1.0" ||
+		failed.event.Subject != "invoice/"+invoiceID || eventData.InvoiceID != invoiceID || eventData.MerchantID != merchantID ||
+		eventData.Deposit.WalletID != "w1" || eventData.Deposit.TxID == "" || eventData.Deposit.AmountZat != 1_000_000 {
+		t.Fatalf("unexpected confirmed webhook: %+v", failed.event)
+	}
+	type delivery struct {
+		DeliveryID  string  `json:"delivery_id"`
+		EventID     string  `json:"event_id"`
+		Status      string  `json:"status"`
+		Attempt     int     `json:"attempt"`
+		LastError   *string `json:"last_error"`
+		NextRetryAt *string `json:"next_retry_at"`
+	}
+	deliveriesURL := payURL + "/v1/admin/event-deliveries?sink_id=" + sink.SinkID
+	var pending delivery
+	mustEventually(t, ctx, "persist failed webhook delivery", func() bool {
+		var deliveries []delivery
+		mustPayJSON(t, ctx, client, http.MethodGet, deliveriesURL, nil, http.StatusOK, &deliveries)
+		for _, d := range deliveries {
+			if d.EventID == failed.event.ID && d.Status == "pending" && d.Attempt > 0 && d.LastError != nil && d.NextRetryAt != nil {
+				pending = d
+				return true
+			}
+		}
+		return false
+	})
+
+	beforeEvents, beforeCursor, err := sc.ListWalletEvents(ctx, "w1", 0, 1000)
+	if err != nil || len(beforeEvents) == 0 || beforeCursor <= 0 {
+		t.Fatalf("snapshot scanner events: count=%d cursor=%d err=%v", len(beforeEvents), beforeCursor, err)
+	}
+	var status struct {
+		Scanner struct {
+			Connected bool  `json:"connected"`
+			Cursor    int64 `json:"last_cursor_applied"`
+		} `json:"scanner"`
+	}
+	mustEventually(t, ctx, "apply scanner cursor before restart", func() bool {
+		status.Scanner.Cursor = 0
+		mustPayJSON(t, ctx, client, http.MethodGet, payURL+"/v1/status", nil, http.StatusOK, &status)
+		return status.Scanner.Cursor == beforeCursor
+	})
+	bestHash := strings.TrimSpace(string(mustCLIBytes(t, ctx, jd, "getbestblockhash")))
+	if err := payProc.Terminate(ctx); err != nil {
+		t.Fatalf("stop pay server: %v", err)
+	}
+	payProc = nil
+	if err := scanProc.Terminate(ctx); err != nil {
+		t.Fatalf("stop scanner: %v", err)
+	}
+	scanProc = nil
+
+	if err := jd.Restart(ctx); err != nil {
+		t.Fatalf("restart junocashd: %v", err)
+	}
+	if got := strings.TrimSpace(string(mustCLIBytes(t, ctx, jd, "getbestblockhash"))); got != bestHash {
+		t.Fatalf("node tip changed across restart: got=%s want=%s", got, bestHash)
+	}
+	env["JUNO_CASHD_RPC_URL"] = jd.RPCURL
+
+	// Start Pay while the scanner is down: the cursor must come from SQLite, not replay.
+	payProc, err = testutil.StartProcess(ctx, payBin, nil, env)
+	if err != nil {
+		t.Fatalf("restart pay server: %v", err)
+	}
+	payRestartCtx, payRestartCancel := context.WithTimeout(ctx, 60*time.Second)
+	if err := testutil.WaitForHTTP200(payRestartCtx, payURL+"/v1/health"); err != nil {
+		payRestartCancel()
+		t.Fatalf("pay server restart readiness: %v", err)
+	}
+	if err := testutil.WaitForHTTP200(payRestartCtx, payURL+"/v1/status"); err != nil {
+		payRestartCancel()
+		t.Fatalf("pay server status after restart: %v\n%s", err, payProc.Logs())
+	}
+	payRestartCancel()
+	status.Scanner.Cursor = 0
+	mustPayJSON(t, ctx, client, http.MethodGet, payURL+"/v1/status", nil, http.StatusOK, &status)
+	if status.Scanner.Connected || status.Scanner.Cursor != beforeCursor {
+		t.Fatalf("cursor not recovered with scanner offline: %+v", status.Scanner)
+	}
+	mustWaitInvoiceConfirmed(t, ctx, payURL, invoiceID, invoiceToken, 1_000_000)
+	mustAdminLogin(t, ctx, client, payURL, "pw")
+	var recovered []delivery
+	mustPayJSON(t, ctx, client, http.MethodGet, deliveriesURL, nil, http.StatusOK, &recovered)
+	var foundPending bool
+	for _, d := range recovered {
+		if d.DeliveryID == pending.DeliveryID && d.EventID == pending.EventID && d.Status == "pending" && d.Attempt >= pending.Attempt {
+			foundPending = true
+		}
+	}
+	if !foundPending {
+		t.Fatal("pending webhook delivery lost across restart")
+	}
+
+	scanProc, err = testutil.StartProcess(ctx, scanBin, scanArgs(), nil)
+	if err != nil {
+		t.Fatalf("restart scanner: %v", err)
+	}
+	scannerRestartCtx, scannerRestartCancel := context.WithTimeout(ctx, 60*time.Second)
+	if err := testutil.WaitForHTTP200(scannerRestartCtx, scanURL+"/v1/health"); err != nil {
+		scannerRestartCancel()
+		t.Fatalf("scanner restart readiness: %v", err)
+	}
+	scannerRestartCancel()
+	afterEvents, afterCursor, err := sc.ListWalletEvents(ctx, "w1", 0, 1000)
+	if err != nil || afterCursor != beforeCursor || !reflect.DeepEqual(afterEvents, beforeEvents) {
+		t.Fatalf("scanner event history changed across restart: before=%d after=%d err=%v", beforeCursor, afterCursor, err)
+	}
+	acceptConfirmed.Store(true)
+	mustEventually(t, ctx, "retry confirmed webhook after restart", func() bool {
+		select {
+		case got := <-confirmed:
+			if !bytes.Equal(got.body, failed.body) {
+				t.Fatal("confirmed webhook changed ID or payload on retry")
+			}
+			return got.accepted
+		default:
+			return false
+		}
+	})
+	mustEventually(t, ctx, "persist successful webhook retry", func() bool {
+		var deliveries []delivery
+		mustPayJSON(t, ctx, client, http.MethodGet, deliveriesURL, nil, http.StatusOK, &deliveries)
+		for _, d := range deliveries {
+			if d.DeliveryID == pending.DeliveryID && d.EventID == pending.EventID && d.Status == "delivered" &&
+				d.Attempt > pending.Attempt && d.LastError == nil && d.NextRetryAt == nil {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Advance from 5 to 100 confirmations to require new scanner work after recovery.
+	mustCLI(t, ctx, jd, "generate", "95")
+	mustWaitForScanEventKind(t, ctx, sc, "w1", "DepositConfirmed")
+	_, finalCursor, err := sc.ListWalletEvents(ctx, "w1", beforeCursor, 1000)
+	if err != nil || finalCursor <= beforeCursor {
+		t.Fatalf("scanner cursor did not advance after restart: before=%d after=%d err=%v", beforeCursor, finalCursor, err)
+	}
+	converged := false
+	convergenceDeadline := time.Now().Add(90 * time.Second)
+	for time.Now().Before(convergenceDeadline) {
+		status.Scanner.Cursor = 0
+		mustPayJSON(t, ctx, client, http.MethodGet, payURL+"/v1/status", nil, http.StatusOK, &status)
+		if status.Scanner.Cursor == finalCursor {
+			converged = true
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if !converged {
+		t.Fatalf("scanner cursor did not converge after restart: cursor=%d want=%d\npay logs:\n%s\nscanner logs:\n%s",
+			status.Scanner.Cursor, finalCursor, payProc.Logs(), scanProc.Logs())
+	}
+	mustWaitInvoiceConfirmed(t, ctx, payURL, invoiceID, invoiceToken, 1_000_000)
+	var outbound struct {
+		Events []domain.CloudEvent `json:"events"`
+	}
+	mustPayJSON(t, ctx, client, http.MethodGet, payURL+"/v1/admin/events?merchant_id="+merchantID, nil, http.StatusOK, &outbound)
+	confirmedCount := 0
+	paidCount := 0
+	for _, event := range outbound.Events {
+		if event.Type == string(domain.InvoiceEventDepositConfirmed) {
+			confirmedCount++
+			if event.ID != failed.event.ID {
+				t.Fatal("restart created a different deposit.confirmed event")
+			}
+		}
+		if event.Type == string(domain.InvoiceEventInvoicePaid) {
+			paidCount++
+		}
+	}
+	if confirmedCount != 1 || paidCount != 1 {
+		t.Fatalf("expected one deposit.confirmed and one invoice.paid event after recovery, got %d and %d", confirmedCount, paidCount)
+	}
+}
+
+func mustEventually(t *testing.T, ctx context.Context, name string, check func() bool) {
+	t.Helper()
+	waitCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	for {
+		if check() {
+			return
+		}
+		select {
+		case <-waitCtx.Done():
+			t.Fatalf("%s: %v", name, waitCtx.Err())
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+func mustPayJSON(t *testing.T, ctx context.Context, client *http.Client, method, url string, body any, wantStatus int, out any) {
+	t.Helper()
+	b, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("encode request: %v", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(b))
+	if err != nil {
+		t.Fatalf("create request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	defer resp.Body.Close()
+	responseBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read %s %s response: %v", method, url, err)
+	}
+	if resp.StatusCode != wantStatus {
+		t.Fatalf("%s %s: status=%d want=%d body=%s", method, url, resp.StatusCode, wantStatus, strings.TrimSpace(string(responseBody)))
+	}
+	var envelope struct {
+		Status string          `json:"status"`
+		Data   json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(responseBody, &envelope); err != nil {
+		t.Fatalf("decode response: %v body=%s", err, strings.TrimSpace(string(responseBody)))
+	}
+	if envelope.Status != "ok" {
+		t.Fatalf("response status=%q", envelope.Status)
+	}
+	if err := json.Unmarshal(envelope.Data, out); err != nil {
+		t.Fatalf("decode response data: %v", err)
+	}
 }
 
 func mustClient(t *testing.T) *http.Client {
@@ -373,11 +696,12 @@ func mustWaitInvoiceConfirmed(t *testing.T, ctx context.Context, baseURL, invoic
 				Data   struct {
 					Status               string `json:"status"`
 					ReceivedConfirmedZat int64  `json:"received_zat_confirmed"`
+					ReceivedPendingZat   int64  `json:"received_zat_pending"`
 				} `json:"data"`
 			}
 			_ = json.NewDecoder(resp.Body).Decode(&out)
 			_ = resp.Body.Close()
-			if out.Status == "ok" && out.Data.Status == "confirmed" && out.Data.ReceivedConfirmedZat == wantConfirmed {
+			if out.Status == "ok" && out.Data.Status == "confirmed" && out.Data.ReceivedConfirmedZat == wantConfirmed && out.Data.ReceivedPendingZat == 0 {
 				return
 			}
 		} else if resp != nil {

@@ -48,7 +48,7 @@ func startKafkaOnce(ctx context.Context) (*Kafka, error) {
 		return nil, err
 	}
 
-	netName := fmt.Sprintf("juno-pay-kafka-%d", time.Now().UnixNano())
+	netName := testContainerName("junopay-test-kafka-network")
 	network, err := testcontainers.GenericNetwork(ctx, testcontainers.GenericNetworkRequest{
 		NetworkRequest: testcontainers.NetworkRequest{
 			Name: netName,
@@ -59,8 +59,12 @@ func startKafkaOnce(ctx context.Context) (*Kafka, error) {
 	}
 
 	zkReq := testcontainers.ContainerRequest{
+		Name:          testContainerName("junopay-test-zookeeper"),
 		Image:         "confluentinc/cp-zookeeper:7.6.1",
 		ImagePlatform: "linux/amd64",
+		Labels: map[string]string{
+			"com.junopayserver.test.role": "zookeeper",
+		},
 		Env: map[string]string{
 			"ZOOKEEPER_CLIENT_PORT": "2181",
 			"ZOOKEEPER_TICK_TIME":   "2000",
@@ -77,8 +81,12 @@ func startKafkaOnce(ctx context.Context) (*Kafka, error) {
 	}
 
 	kafkaReq := testcontainers.ContainerRequest{
+		Name:          testContainerName("junopay-test-kafka"),
 		Image:         "confluentinc/cp-kafka:7.6.1",
 		ImagePlatform: "linux/amd64",
+		Labels: map[string]string{
+			"com.junopayserver.test.role": "kafka",
+		},
 		Env: map[string]string{
 			"KAFKA_BROKER_ID":                                "1",
 			"KAFKA_ZOOKEEPER_CONNECT":                        "zookeeper:2181",

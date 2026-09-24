@@ -18,7 +18,11 @@ type RabbitMQ struct {
 
 func StartRabbitMQ(ctx context.Context) (*RabbitMQ, error) {
 	req := testcontainers.ContainerRequest{
-		Image:        "rabbitmq:3.13.7-management",
+		Name:  testContainerName("junopay-test-rabbitmq"),
+		Image: "rabbitmq:3.13.7-management",
+		Labels: map[string]string{
+			"com.junopayserver.test.role": "rabbitmq",
+		},
 		ExposedPorts: []string{"5672/tcp"},
 		Env: map[string]string{
 			"RABBITMQ_DEFAULT_USER": "guest",
@@ -54,4 +58,3 @@ func (r *RabbitMQ) Terminate(ctx context.Context) error {
 	}
 	return r.c.Terminate(ctx)
 }
-

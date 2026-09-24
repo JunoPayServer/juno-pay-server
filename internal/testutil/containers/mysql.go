@@ -22,8 +22,12 @@ func StartMySQL(ctx context.Context) (*MySQL, error) {
 	db := "juno_pay"
 
 	req := testcontainers.ContainerRequest{
+		Name:          testContainerName("junopay-test-mysql"),
 		Image:         "mysql:8.4.3",
 		ImagePlatform: "linux/amd64",
+		Labels: map[string]string{
+			"com.junopayserver.test.role": "mysql",
+		},
 		Env: map[string]string{
 			"MYSQL_ROOT_PASSWORD": "root",
 			"MYSQL_DATABASE":      db,

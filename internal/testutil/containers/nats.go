@@ -18,7 +18,11 @@ type NATS struct {
 
 func StartNATS(ctx context.Context) (*NATS, error) {
 	req := testcontainers.ContainerRequest{
-		Image:        "nats:2.10.22",
+		Name:  testContainerName("junopay-test-nats"),
+		Image: "nats:2.10.22",
+		Labels: map[string]string{
+			"com.junopayserver.test.role": "nats",
+		},
 		ExposedPorts: []string{"4222/tcp"},
 		WaitingFor:   wait.ForListeningPort(nat.Port("4222/tcp")).WithStartupTimeout(60 * time.Second),
 	}
@@ -50,4 +54,3 @@ func (n *NATS) Terminate(ctx context.Context) error {
 	}
 	return n.c.Terminate(ctx)
 }
-
