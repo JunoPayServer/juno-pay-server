@@ -162,6 +162,7 @@ func (i *Ingestor) syncWallet(ctx context.Context, w store.MerchantWallet) error
 			break
 		}
 
+		before := cursor
 		for _, e := range page.Events {
 			if e.ID <= cursor {
 				continue
@@ -175,6 +176,9 @@ func (i *Ingestor) syncWallet(ctx context.Context, w store.MerchantWallet) error
 		}
 		if page.NextCursor > cursor {
 			cursor = page.NextCursor
+		}
+		if cursor == before {
+			return fmt.Errorf("juno-scan returned events without advancing past cursor %d", cursor)
 		}
 
 		if replay && len(pending) >= replayFlushThreshold {
