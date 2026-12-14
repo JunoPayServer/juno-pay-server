@@ -233,18 +233,48 @@ func TestPayServer_InPlaceUpgrade_E2E(t *testing.T) {
 		return counts
 	}
 	type scannerStatus struct {
-		Connected   bool    `json:"connected"`
-		Cursor      int64   `json:"last_cursor_applied"`
-		LastEventAt *string `json:"last_event_at"`
-		Status      *string `json:"status"`
-		EventEpoch  *string `json:"event_epoch"`
+		Connected       bool    `json:"connected"`
+		Cursor          int64   `json:"last_cursor_applied"`
+		LastEventAt     *string `json:"last_event_at"`
+		Status          *string `json:"status"`
+		Ready           *bool   `json:"ready"`
+		ScannedHeight   *int64  `json:"scanned_height"`
+		EventEpoch      *string `json:"event_epoch"`
+		HistoryComplete *bool   `json:"history_complete"`
 	}
+	// getStatus reads the public /v1/status scanner block.
 	getStatus := func() scannerStatus {
 		t.Helper()
 		var st struct {
 			Scanner scannerStatus `json:"scanner"`
 		}
 		mustPayJSON(t, ctx, client, http.MethodGet, payURL+"/v1/status", nil, http.StatusOK, &st)
+		return st.Scanner
+	}
+	// assertPublicStatusMinimal checks the upgraded public /v1/status exposes only the v1.2 scanner fields.
+	assertPublicStatusMinimal := func() scannerStatus {
+		t.Helper()
+		var st struct {
+			Scanner map[string]json.RawMessage `json:"scanner"`
+		}
+		mustPayJSON(t, ctx, client, http.MethodGet, payURL+"/v1/status", nil, http.StatusOK, &st)
+		for k := range st.Scanner {
+			switch k {
+			case "connected", "last_cursor_applied", "last_event_at":
+			default:
+				t.Fatalf("public /v1/status scanner leaks %q: %v", k, st.Scanner)
+			}
+		}
+		return getStatus()
+	}
+	// getAdminStatus reads the authenticated /v1/admin/status scanner block (with health details).
+	getAdminStatus := func() scannerStatus {
+		t.Helper()
+		mustAdminLogin(t, ctx, client, payURL, "pw")
+		var st struct {
+			Scanner scannerStatus `json:"scanner"`
+		}
+		mustPayJSON(t, ctx, client, http.MethodGet, payURL+"/v1/admin/status", nil, http.StatusOK, &st)
 		return st.Scanner
 	}
 	payInvoice := func(addr string) {
@@ -324,16 +354,24 @@ func TestPayServer_InPlaceUpgrade_E2E(t *testing.T) {
 	startPay(newPayBin)
 	var upgraded scannerStatus
 	mustEventually(t, ctx, "pay server reconnects and adopts the new event_epoch", func() bool {
-		upgraded = getStatus()
+		upgraded = getAdminStatus()
 		return upgraded.Connected && upgraded.EventEpoch != nil && *upgraded.EventEpoch == epochAfterMigration &&
 			strings.Contains(payProc.Logs(), "resetting scan cursor")
 	})
 	if upgraded.LastEventAt == nil || mustParseTime(t, *upgraded.LastEventAt).Before(mustParseTime(t, *baselineStatus.LastEventAt)) {
 		t.Fatalf("last_event_at regressed across upgrade: before=%s after=%v", *baselineStatus.LastEventAt, upgraded.LastEventAt)
 	}
-	if upgraded.Status != nil && *upgraded.Status == "degraded" && !upgraded.Connected {
-		t.Fatalf("degraded scanner must be connected: %+v", upgraded)
+	// No history backfill after the v2->v5 migration: juno-scan stays degraded, and that must still
+	// read as connected on both status endpoints.
+	if upgraded.Status == nil || *upgraded.Status != "degraded" || upgraded.HistoryComplete == nil || *upgraded.HistoryComplete ||
+		upgraded.ScannedHeight == nil {
+		t.Fatalf("admin status after upgrade: want connected degraded history_complete=false with scanned_height: %+v", upgraded)
 	}
+	if pub := assertPublicStatusMinimal(); !pub.Connected {
+		t.Fatalf("public /v1/status: degraded scanner must be connected: %+v", pub)
+	}
+	t.Logf("after upgrade: /v1/admin/status scanner connected=%v status=%s history_complete=%v scanned_height=%d",
+		upgraded.Connected, *upgraded.Status, *upgraded.HistoryComplete, *upgraded.ScannedHeight)
 	mustWaitInvoiceConfirmed(t, ctx, payURL, inv1, tok1, 1_000_000)
 	time.Sleep(3 * time.Second) // give a replay a chance to (wrongly) emit
 	if got := countOutbound(merchantID); !sameCounts(got, baselineOutbound) {
@@ -366,9 +404,12 @@ func TestPayServer_InPlaceUpgrade_E2E(t *testing.T) {
 		t.Fatalf("expected a rotated event_epoch after restart: %+v err=%v", health, err)
 	}
 	mustEventually(t, ctx, "pay server follows the rotated event_epoch", func() bool {
-		s := getStatus()
+		s := getAdminStatus()
 		return s.Connected && s.EventEpoch != nil && *s.EventEpoch == health.EventEpoch && s.Cursor >= before.Cursor
 	})
+	if pub := assertPublicStatusMinimal(); !pub.Connected {
+		t.Fatalf("public /v1/status after juno-scan restart: %+v", pub)
+	}
 	inv3, tok3, addr3 := mustCreateInvoiceOrder(t, ctx, payURL, apiKey, "order-3")
 	payInvoice(addr3)
 	mustCLI(t, ctx, jd, "generate", "4")
