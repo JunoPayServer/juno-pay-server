@@ -47,8 +47,8 @@ func RunScanCursorSuite(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if before.DepositStatus != "confirmed" {
 			t.Fatalf("deposit status=%q want confirmed", before.DepositStatus)
 		}
-		if before.InvoiceEvents != 3 {
-			t.Fatalf("invoice events=%d want 3 (detected, confirmed, paid): %v", before.InvoiceEvents, before.InvoiceEventTypes)
+		if before.InvoiceEvents != 4 {
+			t.Fatalf("invoice events=%d want 4 (created, detected, confirmed, paid): %v", before.InvoiceEvents, before.InvoiceEventTypes)
 		}
 		if before.OutboundEvents != before.InvoiceEvents || before.Deliveries != before.InvoiceEvents {
 			t.Fatalf("outbound=%d deliveries=%d want %d", before.OutboundEvents, before.Deliveries, before.InvoiceEvents)

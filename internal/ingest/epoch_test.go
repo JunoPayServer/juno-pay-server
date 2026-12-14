@@ -197,7 +197,7 @@ func TestSync_EpochRotationReplaysIdempotently(t *testing.T) {
 	mustSync(t, ing)
 	confirmAt(t, st, 200)
 	before := fx.Snapshot(t, st)
-	if before.InvoiceStatus != domain.InvoiceConfirmed || before.InvoiceEvents != 3 {
+	if before.InvoiceStatus != domain.InvoiceConfirmed || before.InvoiceEvents != 4 {
 		t.Fatalf("before=%+v", before)
 	}
 	if s := mustState(t, st, "w1"); s.Cursor != 2 || s.EventEpoch != storetest.EpochA || s.LastEventAt == nil || !s.LastEventAt.Equal(t2) {
@@ -383,7 +383,7 @@ func TestSync_IgnoresNonDepositKinds(t *testing.T) {
 	if s := mustState(t, st, "w1"); s.Cursor != 4 {
 		t.Fatalf("state=%+v want cursor=4", s)
 	}
-	if snap := fx.Snapshot(t, st); snap.Deposits != 1 || snap.InvoiceEvents != 1 {
+	if snap := fx.Snapshot(t, st); snap.Deposits != 1 || snap.InvoiceEvents != 2 /* invoice.created + deposit.detected */ {
 		t.Fatalf("snap=%+v", snap)
 	}
 	f.reveal("w1", 0)
@@ -482,7 +482,7 @@ func TestSync_EpochChangesDuringReplayIsBounded(t *testing.T) {
 	if s := mustState(t, st, "w1"); s.Cursor != 2 || s.EventEpoch != epochC {
 		t.Fatalf("state=%+v want cursor=2 epoch=C", s)
 	}
-	if snap := fx.Snapshot(t, st); snap.Deposits != 1 || snap.InvoiceEvents != 1 {
+	if snap := fx.Snapshot(t, st); snap.Deposits != 1 || snap.InvoiceEvents != 2 /* invoice.created + deposit.detected */ {
 		t.Fatalf("snap=%+v", snap)
 	}
 }
