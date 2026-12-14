@@ -4,12 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
 
-	dockercontainer "github.com/docker/docker/api/types/container"
-	"github.com/docker/go-connections/nat"
+	dockercontainer "github.com/moby/moby/api/types/container"
+	dockernetwork "github.com/moby/moby/api/types/network"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
@@ -48,7 +49,7 @@ func startKafkaOnce(ctx context.Context) (*Kafka, error) {
 		return nil, err
 	}
 
-	netName := fmt.Sprintf("juno-pay-kafka-%d", time.Now().UnixNano())
+	netName := testContainerName("junopay-test-kafka-network")
 	network, err := testcontainers.GenericNetwork(ctx, testcontainers.GenericNetworkRequest{
 		NetworkRequest: testcontainers.NetworkRequest{
 			Name: netName,
@@ -59,8 +60,12 @@ func startKafkaOnce(ctx context.Context) (*Kafka, error) {
 	}
 
 	zkReq := testcontainers.ContainerRequest{
+		Name:          testContainerName("junopay-test-zookeeper"),
 		Image:         "confluentinc/cp-zookeeper:7.6.1",
 		ImagePlatform: "linux/amd64",
+		Labels: map[string]string{
+			"com.junopayserver.test.role": "zookeeper",
+		},
 		Env: map[string]string{
 			"ZOOKEEPER_CLIENT_PORT": "2181",
 			"ZOOKEEPER_TICK_TIME":   "2000",
@@ -68,7 +73,7 @@ func startKafkaOnce(ctx context.Context) (*Kafka, error) {
 		ExposedPorts:   []string{"2181/tcp"},
 		Networks:       []string{netName},
 		NetworkAliases: map[string][]string{netName: {"zookeeper"}},
-		WaitingFor:     wait.ForListeningPort(nat.Port("2181/tcp")).WithStartupTimeout(90 * time.Second),
+		WaitingFor:     wait.ForListeningPort("2181/tcp").WithStartupTimeout(90 * time.Second),
 	}
 	zk, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{ContainerRequest: zkReq, Started: true})
 	if err != nil {
@@ -77,8 +82,12 @@ func startKafkaOnce(ctx context.Context) (*Kafka, error) {
 	}
 
 	kafkaReq := testcontainers.ContainerRequest{
+		Name:          testContainerName("junopay-test-kafka"),
 		Image:         "confluentinc/cp-kafka:7.6.1",
 		ImagePlatform: "linux/amd64",
+		Labels: map[string]string{
+			"com.junopayserver.test.role": "kafka",
+		},
 		Env: map[string]string{
 			"KAFKA_BROKER_ID":                                "1",
 			"KAFKA_ZOOKEEPER_CONNECT":                        "zookeeper:2181",
@@ -96,14 +105,14 @@ func startKafkaOnce(ctx context.Context) (*Kafka, error) {
 		Networks:       []string{netName},
 		NetworkAliases: map[string][]string{netName: {"kafka"}},
 		HostConfigModifier: func(hc *dockercontainer.HostConfig) {
-			hc.PortBindings = nat.PortMap{
-				nat.Port("29092/tcp"): []nat.PortBinding{{
-					HostIP:   "127.0.0.1",
+			hc.PortBindings = dockernetwork.PortMap{
+				dockernetwork.MustParsePort("29092/tcp"): []dockernetwork.PortBinding{{
+					HostIP:   netip.MustParseAddr("127.0.0.1"),
 					HostPort: strconv.Itoa(hostPort),
 				}},
 			}
 		},
-		WaitingFor: wait.ForListeningPort(nat.Port("29092/tcp")).WithStartupTimeout(2 * time.Minute),
+		WaitingFor: wait.ForListeningPort("29092/tcp").WithStartupTimeout(2 * time.Minute),
 	}
 	kc, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{ContainerRequest: kafkaReq, Started: true})
 	if err != nil {

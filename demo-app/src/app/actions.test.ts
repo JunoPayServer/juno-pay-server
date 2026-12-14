@@ -46,7 +46,7 @@ describe("demo actions", () => {
     process.env.JUNO_PAY_CF_ACCESS_CLIENT_ID = "access-id";
     process.env.JUNO_PAY_CF_ACCESS_CLIENT_SECRET = "access-secret";
 
-    const fetchMock = vi.fn(async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => {
       const body = {
         status: "ok",
         data: {

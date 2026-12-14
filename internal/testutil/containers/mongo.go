@@ -5,13 +5,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
 
-	dockercontainer "github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/pkg/stdcopy"
-	"github.com/docker/go-connections/nat"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	dockercontainer "github.com/moby/moby/api/types/container"
+	dockernetwork "github.com/moby/moby/api/types/network"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
@@ -30,12 +31,16 @@ func StartMongoReplicaSet(ctx context.Context) (*Mongo, error) {
 	}
 
 	portStr := strconv.Itoa(hostPort)
-	port := nat.Port(portStr + "/tcp")
+	port := portStr + "/tcp"
 
 	req := testcontainers.ContainerRequest{
+		Name:          testContainerName("junopay-test-mongo"),
 		Image:         "mongo:7.0.15",
 		ImagePlatform: "linux/amd64",
-		ExposedPorts:  []string{string(port)},
+		Labels: map[string]string{
+			"com.junopayserver.test.role": "mongo",
+		},
+		ExposedPorts: []string{port},
 		Cmd: []string{
 			"mongod",
 			"--replSet", "rs0",
@@ -43,9 +48,9 @@ func StartMongoReplicaSet(ctx context.Context) (*Mongo, error) {
 			"--port", portStr,
 		},
 		HostConfigModifier: func(hc *dockercontainer.HostConfig) {
-			hc.PortBindings = nat.PortMap{
-				port: []nat.PortBinding{{
-					HostIP:   "127.0.0.1",
+			hc.PortBindings = dockernetwork.PortMap{
+				dockernetwork.MustParsePort(port): []dockernetwork.PortBinding{{
+					HostIP:   netip.MustParseAddr("127.0.0.1"),
 					HostPort: portStr,
 				}},
 			}

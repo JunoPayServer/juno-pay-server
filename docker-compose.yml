@@ -2,12 +2,13 @@ services:
   junocashd:
     container_name: juno-pay-server-junocashd
     platform: linux/amd64
-    image: juno-pay-server/junocashd:${JUNOCASH_VERSION:-0.9.12}
+    image: juno-pay-server/junocashd:${JUNOCASH_VERSION:-0.9.13}
     build:
       context: .
       dockerfile: docker/junocashd/Dockerfile
       args:
-        JUNOCASH_VERSION: ${JUNOCASH_VERSION:-0.9.12}
+        JUNOCASH_VERSION: ${JUNOCASH_VERSION:-0.9.13}
+        JUNOCASH_LINUX64_SHA256: ${JUNOCASH_LINUX64_SHA256:-7e83b8c888344f33129ece2160d8b6434bc91ffb9cd992665aadd2c02c904f11}
     environment:
       JUNO_CHAIN: ${JUNO_CHAIN:-regtest}
       JUNO_DATADIR: /data
@@ -38,13 +39,13 @@ services:
   juno-scan:
     container_name: juno-pay-server-scan
     platform: linux/amd64
-    image: juno-pay-server/juno-scan:${JUNO_SCAN_REF:-8e40d26577be1e946823ab3f380be5baf8a1dccd}
+    image: juno-pay-server/juno-scan:${JUNO_SCAN_REF:-7e4a28192f2b522595272ef4040a9c7eead9bc53}
     build:
       context: .
       dockerfile: docker/juno-scan/Dockerfile
       args:
         JUNO_SCAN_REPO: ${JUNO_SCAN_REPO:-https://github.com/junocash-tools/juno-scan.git}
-        JUNO_SCAN_REF: ${JUNO_SCAN_REF:-8e40d26577be1e946823ab3f380be5baf8a1dccd}
+        JUNO_SCAN_REF: ${JUNO_SCAN_REF:-7e4a28192f2b522595272ef4040a9c7eead9bc53}
     depends_on:
       junocashd:
         condition: service_healthy

@@ -5,20 +5,21 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"time"
 
-	build "github.com/docker/docker/api/types/build"
-	"github.com/docker/docker/pkg/stdcopy"
-	"github.com/docker/go-connections/nat"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/client"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
 const (
-	defaultJunocashVersion = "0.9.12"
+	defaultJunocashVersion = "0.9.13"
 	defaultRPCUser         = "rpcuser"
 	defaultRPCPassword     = "rpcpass"
 )
@@ -38,6 +39,7 @@ func StartJunocashd(ctx context.Context) (*Junocashd, error) {
 	rpcPass := defaultRPCPassword
 
 	req := testcontainers.ContainerRequest{
+		Name:          testContainerName("junopay-test-junocashd"),
 		ImagePlatform: "linux/amd64",
 		FromDockerfile: testcontainers.FromDockerfile{
 			Context:    repoRoot(),
@@ -45,9 +47,11 @@ func StartJunocashd(ctx context.Context) (*Junocashd, error) {
 			BuildArgs: map[string]*string{
 				"JUNOCASH_VERSION": &version,
 			},
-			BuildOptionsModifier: func(opts *build.ImageBuildOptions) {
-				opts.Platform = "linux/amd64"
-				opts.Version = build.BuilderBuildKit
+			BuildOptionsModifier: func(opts *client.ImageBuildOptions) {
+				// Requesting BuildKit over the raw build API needs a client session
+				// that testcontainers does not open, so the daemon rejects the
+				// request. The classic builder handles this Dockerfile fine.
+				opts.Platforms = []ocispec.Platform{{OS: "linux", Architecture: "amd64"}}
 			},
 		},
 		Env: map[string]string{
@@ -56,6 +60,9 @@ func StartJunocashd(ctx context.Context) (*Junocashd, error) {
 			"JUNO_RPC_USER": rpcUser,
 			"JUNO_RPC_PASS": rpcPass,
 			"JUNO_RPC_PORT": "8232",
+		},
+		Labels: map[string]string{
+			"com.junopayserver.test.role": "junocashd-regtest",
 		},
 		ExposedPorts: []string{"8232/tcp"},
 		Cmd: []string{
@@ -70,7 +77,7 @@ func StartJunocashd(ctx context.Context) (*Junocashd, error) {
 			"-rpcuser=" + rpcUser,
 			"-rpcpassword=" + rpcPass,
 		},
-		WaitingFor: wait.ForListeningPort(nat.Port("8232/tcp")).WithStartupTimeout(90 * time.Second),
+		WaitingFor: wait.ForListeningPort("8232/tcp").WithStartupTimeout(90 * time.Second),
 	}
 	if os.Getenv("JUNO_TEST_LOG") != "" {
 		req.FromDockerfile.BuildLogWriter = os.Stdout
@@ -93,7 +100,7 @@ func StartJunocashd(ctx context.Context) (*Junocashd, error) {
 		return nil, err
 	}
 
-	rpcPort, err := c.MappedPort(ctx, nat.Port("8232/tcp"))
+	rpcPort, err := c.MappedPort(ctx, "8232/tcp")
 	if err != nil {
 		_ = c.Terminate(ctx)
 		return nil, err
@@ -101,11 +108,11 @@ func StartJunocashd(ctx context.Context) (*Junocashd, error) {
 
 	j := &Junocashd{
 		ContainerID: c.GetContainerID(),
-		RPCURL:      fmt.Sprintf("http://%s:%s", host, rpcPort.Port()),
 		RPCUser:     rpcUser,
 		RPCPassword: rpcPass,
 		c:           c,
 	}
+	j.RPCURL = containerRPCURL(host, rpcPort.Port())
 
 	if err := waitForRPCReady(ctx, j); err != nil {
 		_ = c.Terminate(ctx)
@@ -120,6 +127,35 @@ func (j *Junocashd) Terminate(ctx context.Context) error {
 		return nil
 	}
 	return j.c.Terminate(ctx)
+}
+
+func (j *Junocashd) Restart(ctx context.Context) error {
+	if j == nil || j.c == nil {
+		return fmt.Errorf("junocashd container not started")
+	}
+
+	timeout := 30 * time.Second
+	if err := j.c.Stop(ctx, &timeout); err != nil {
+		return fmt.Errorf("stop junocashd: %w", err)
+	}
+	if err := j.c.Start(ctx); err != nil {
+		return fmt.Errorf("start junocashd: %w", err)
+	}
+
+	host, err := j.c.Host(ctx)
+	if err != nil {
+		return fmt.Errorf("junocashd host: %w", err)
+	}
+	rpcPort, err := j.c.MappedPort(ctx, "8232/tcp")
+	if err != nil {
+		return fmt.Errorf("junocashd RPC port: %w", err)
+	}
+	j.RPCURL = containerRPCURL(host, rpcPort.Port())
+	if err := waitForRPCReady(ctx, j); err != nil {
+		return fmt.Errorf("wait for junocashd RPC: %w", err)
+	}
+
+	return nil
 }
 
 func (j *Junocashd) CLI(ctx context.Context, args ...string) ([]byte, []byte, error) {
@@ -161,6 +197,17 @@ func repoRoot() string {
 		return "."
 	}
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", ".."))
+}
+
+func containerRPCURL(host, port string) string {
+	if host == "localhost" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
+}
+
+func testContainerName(prefix string) string {
+	return fmt.Sprintf("%s-%d-%d", prefix, os.Getpid(), time.Now().UnixNano())
 }
 
 func waitForRPCReady(ctx context.Context, jd *Junocashd) error {

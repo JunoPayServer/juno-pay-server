@@ -1,4 +1,4 @@
-FROM --platform=linux/amd64 rust:1.86-bookworm AS rust-build
+FROM --platform=linux/amd64 rust:1.100-bookworm AS rust-build
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -25,7 +25,7 @@ COPY packages/ui/ packages/ui/
 COPY admin-dashboard/ admin-dashboard/
 RUN npm --workspace admin-dashboard run build
 
-FROM --platform=linux/amd64 golang:1.24-bookworm AS go-build
+FROM --platform=linux/amd64 golang:1.27-bookworm AS go-build
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -34,6 +34,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /src
 COPY go.mod go.sum ./
+COPY third_party/juno-sdk-go/go.mod third_party/juno-sdk-go/go.sum third_party/juno-sdk-go/
 RUN go mod download
 COPY . .
 

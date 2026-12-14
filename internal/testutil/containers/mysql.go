@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/docker/go-connections/nat"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
@@ -22,8 +21,12 @@ func StartMySQL(ctx context.Context) (*MySQL, error) {
 	db := "juno_pay"
 
 	req := testcontainers.ContainerRequest{
+		Name:          testContainerName("junopay-test-mysql"),
 		Image:         "mysql:8.4.3",
 		ImagePlatform: "linux/amd64",
+		Labels: map[string]string{
+			"com.junopayserver.test.role": "mysql",
+		},
 		Env: map[string]string{
 			"MYSQL_ROOT_PASSWORD": "root",
 			"MYSQL_DATABASE":      db,
@@ -32,7 +35,7 @@ func StartMySQL(ctx context.Context) (*MySQL, error) {
 		},
 		ExposedPorts: []string{"3306/tcp"},
 		WaitingFor: wait.ForAll(
-			wait.ForListeningPort(nat.Port("3306/tcp")),
+			wait.ForListeningPort("3306/tcp"),
 			wait.ForLog("ready for connections").WithOccurrence(1),
 		).WithStartupTimeout(2 * time.Minute),
 	}
@@ -47,7 +50,7 @@ func StartMySQL(ctx context.Context) (*MySQL, error) {
 		_ = c.Terminate(ctx)
 		return nil, err
 	}
-	port, err := c.MappedPort(ctx, nat.Port("3306/tcp"))
+	port, err := c.MappedPort(ctx, "3306/tcp")
 	if err != nil {
 		_ = c.Terminate(ctx)
 		return nil, err

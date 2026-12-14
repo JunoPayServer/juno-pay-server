@@ -8,7 +8,7 @@ deposit detection is done via `juno-scan` note scanning (trial-decrypt with UFVK
 ## Components
 
 - [`junocashd`](https://github.com/juno-cash/junocash/releases): full node (consensus + validated block source).
-- [`juno-scan`](https://github.com/JunoPayServer/juno-scan): watch-only scanner/indexer (UFVK → deposit events).
+- [`juno-scan`](https://github.com/junocash-tools/juno-scan): watch-only scanner/indexer (UFVK → deposit events).
 - `juno-pay-server` (this repo): merchant config + invoices + durable event delivery (webhook/brokers).
 - [`@junopayserver/widgets`](https://github.com/JunoPayServer/junopay-widgets): end-to-end React checkout SDK for invoice creation, public polling, QR-code checkout, and reusable JunoPay UI.
 - Admin dashboard: served by `juno-pay-server` at `GET /admin/` (static export).

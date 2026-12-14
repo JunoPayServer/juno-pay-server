@@ -13,7 +13,7 @@
     "test:e2e": "JUNO_PAY_BASE_URL=http://127.0.0.1:39180 JUNO_PAY_MERCHANT_API_KEY=test-merchant-key next build && playwright test"
   },
   "dependencies": {
-    "next": "16.2.4",
+    "next": "16.5.1",
     "react": "19.2.3",
     "react-dom": "19.2.3"
   },
@@ -27,7 +27,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "16.2.4",
+    "eslint-config-next": "16.5.1",
     "jsdom": "^26.1.0",
     "tailwindcss": "^4",
     "typescript": "^5",

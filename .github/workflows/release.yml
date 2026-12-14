@@ -95,7 +95,7 @@ jobs:
           lib="juno_keys"
           manifest="$crate_dir/Cargo.toml"
 
-          cargo zigbuild --release --target "${{ matrix.rust_target }}" --manifest-path "$manifest"
+          cargo zigbuild --release --locked --target "${{ matrix.rust_target }}" --manifest-path "$manifest"
           mkdir -p "$crate_dir/target/release"
           cp "$crate_dir/target/${{ matrix.rust_target }}/release/lib${lib}.a" "$crate_dir/target/release/lib${lib}.a"
 

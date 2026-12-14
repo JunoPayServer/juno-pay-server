@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/docker/go-connections/nat"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
@@ -18,9 +17,13 @@ type NATS struct {
 
 func StartNATS(ctx context.Context) (*NATS, error) {
 	req := testcontainers.ContainerRequest{
-		Image:        "nats:2.10.22",
+		Name:  testContainerName("junopay-test-nats"),
+		Image: "nats:2.10.22",
+		Labels: map[string]string{
+			"com.junopayserver.test.role": "nats",
+		},
 		ExposedPorts: []string{"4222/tcp"},
-		WaitingFor:   wait.ForListeningPort(nat.Port("4222/tcp")).WithStartupTimeout(60 * time.Second),
+		WaitingFor:   wait.ForListeningPort("4222/tcp").WithStartupTimeout(60 * time.Second),
 	}
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{ContainerRequest: req, Started: true})
 	if err != nil {
@@ -32,7 +35,7 @@ func StartNATS(ctx context.Context) (*NATS, error) {
 		_ = c.Terminate(ctx)
 		return nil, err
 	}
-	p, err := c.MappedPort(ctx, nat.Port("4222/tcp"))
+	p, err := c.MappedPort(ctx, "4222/tcp")
 	if err != nil {
 		_ = c.Terminate(ctx)
 		return nil, err
@@ -50,4 +53,3 @@ func (n *NATS) Terminate(ctx context.Context) error {
 	}
 	return n.c.Terminate(ctx)
 }
-
