@@ -314,7 +314,11 @@ func TestPayServer_InPlaceUpgrade_E2E(t *testing.T) {
 	if err != nil || !health.Connected() || !scanclient.IsValidEventEpoch(health.EventEpoch) {
 		t.Fatalf("juno-scan v1.5.1 health after migration: %+v err=%v\n%s", health, err, scanProc.Logs())
 	}
-	t.Logf("juno-scan v1.5.1 health after migration: status=%s history_complete=%v", health.Status, health.HistoryComplete)
+	historyComplete := "unknown"
+	if health.HistoryComplete != nil {
+		historyComplete = strconv.FormatBool(*health.HistoryComplete)
+	}
+	t.Logf("juno-scan v1.5.1 health after migration: status=%s history_complete=%s", health.Status, historyComplete)
 	epochAfterMigration := health.EventEpoch
 
 	startPay(newPayBin)
