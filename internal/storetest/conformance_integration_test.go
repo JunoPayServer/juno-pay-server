@@ -14,7 +14,7 @@ import (
 	mongostore "github.com/JunoPayServer/juno-pay-server/internal/store/mongo"
 	"github.com/JunoPayServer/juno-pay-server/internal/store/sqlstore"
 	"github.com/JunoPayServer/juno-pay-server/internal/testutil/containers"
-	"github.com/JunoPayServer/juno-sdk-go/types"
+	"github.com/Abdullah1738/juno-sdk-go/types"
 )
 
 func TestStore_Postgres_Conformance(t *testing.T) {
@@ -120,6 +120,10 @@ func TestStore_Mongo_Conformance(t *testing.T) {
 
 func runConformanceSuite(t *testing.T, newStore func(t *testing.T) store.Store) {
 	t.Helper()
+
+	t.Run("ScanCursor", func(t *testing.T) {
+		RunScanCursorSuite(t, newStore)
+	})
 
 	t.Run("MerchantLifecycle", func(t *testing.T) {
 		st := newStore(t)

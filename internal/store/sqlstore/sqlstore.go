@@ -15,9 +15,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Abdullah1738/juno-sdk-go/types"
 	"github.com/JunoPayServer/juno-pay-server/internal/domain"
 	"github.com/JunoPayServer/juno-pay-server/internal/store"
-	"github.com/JunoPayServer/juno-sdk-go/types"
 )
 
 type Store struct {
@@ -43,6 +43,20 @@ type dialect interface {
 func hash32Bytes(s string) []byte {
 	sum := sha256.Sum256([]byte(s))
 	return sum[:]
+}
+
+// addColumnIfMissing runs an idempotent ALTER TABLE ... ADD COLUMN, ignoring "column already exists"
+// errors from SQLite ("duplicate column name"), MySQL ("Duplicate column name") and Postgres
+// ("column ... already exists").
+func (s *Store) addColumnIfMissing(ctx context.Context, stmt string) error {
+	if _, err := s.db.ExecContext(ctx, s.q(stmt)); err != nil {
+		msg := strings.ToLower(err.Error())
+		if strings.Contains(msg, "duplicate") || strings.Contains(msg, "already exists") {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *Store) Close() error {
@@ -82,13 +96,18 @@ func (s *Store) Init(ctx context.Context) error {
 
 	// Migrations for older sqlite DBs.
 	if s.dialect.name() == "sqlite" {
-		if _, err := s.db.ExecContext(ctx, s.q(`ALTER TABLE scan_cursors ADD COLUMN last_event_at INTEGER`)); err != nil {
-			// Ignore "duplicate column name" errors.
-			msg := strings.ToLower(err.Error())
-			if !strings.Contains(msg, "duplicate") && !strings.Contains(msg, "already exists") {
-				return err
-			}
+		if err := s.addColumnIfMissing(ctx, `ALTER TABLE scan_cursors ADD COLUMN last_event_at INTEGER`); err != nil {
+			return err
 		}
+	}
+	// juno-scan >= v1.5 event_epoch tracking (non-destructive; existing rows get '' and are reset
+	// on the first sync against an epoch-aware scanner).
+	epochColumn := `ALTER TABLE scan_cursors ADD COLUMN event_epoch TEXT NOT NULL DEFAULT ''`
+	if s.dialect.name() == "mysql" {
+		epochColumn = `ALTER TABLE scan_cursors ADD COLUMN event_epoch VARCHAR(64) NOT NULL DEFAULT ''`
+	}
+	if err := s.addColumnIfMissing(ctx, epochColumn); err != nil {
+		return err
 	}
 
 	// Backfill invoice statuses to match the current status model.
@@ -369,6 +388,23 @@ func (s *Store) SetMerchantWallet(ctx context.Context, merchantID string, w stor
 		if errors.Is(err, sql.ErrNoRows) {
 			return store.MerchantWallet{}, store.ErrNotFound
 		}
+		return store.MerchantWallet{}, err
+	}
+
+	// A wallet_id or UFVK may only be bound to one merchant: juno-scan refuses duplicate UFVKs and
+	// deposits for a shared wallet_id cannot be attributed. Checked in-tx (no unique index DDL, so
+	// existing databases are never rewritten).
+	var otherMerchant string
+	err = tx.QueryRowContext(ctx, s.q(`
+		SELECT merchant_id
+		FROM merchant_wallets
+		WHERE merchant_id <> ? AND (wallet_id = ? OR ufvk = ?)
+		LIMIT 1
+	`), merchantID, w.WalletID, w.UFVK).Scan(&otherMerchant)
+	if err == nil {
+		return store.MerchantWallet{}, store.ErrWalletInUse
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
 		return store.MerchantWallet{}, err
 	}
 
@@ -976,6 +1012,64 @@ func (s *Store) ScanCursor(ctx context.Context, walletID string) (cursor int64, 
 	return cursor, nil
 }
 
+func (s *Store) GetScanCursorState(ctx context.Context, walletID string) (store.ScanCursorState, error) {
+	walletID = strings.TrimSpace(walletID)
+	if walletID == "" {
+		return store.ScanCursorState{}, domain.NewError(domain.ErrInvalidArgument, "wallet_id is required")
+	}
+	out := store.ScanCursorState{WalletID: walletID}
+	var lastEventAt sql.NullInt64
+	err := s.db.QueryRowContext(ctx, s.q(`
+		SELECT cursor_id, event_epoch, last_event_at
+		FROM scan_cursors
+		WHERE wallet_id = ?
+	`), walletID).Scan(&out.Cursor, &out.EventEpoch, &lastEventAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, nil
+	}
+	if err != nil {
+		return store.ScanCursorState{}, err
+	}
+	if lastEventAt.Valid {
+		t := time.Unix(lastEventAt.Int64, 0).UTC()
+		out.LastEventAt = &t
+	}
+	return out, nil
+}
+
+func (s *Store) ResetScanCursor(ctx context.Context, walletID string, eventEpoch string) error {
+	walletID = strings.TrimSpace(walletID)
+	eventEpoch = strings.TrimSpace(eventEpoch)
+	if walletID == "" {
+		return domain.NewError(domain.ErrInvalidArgument, "wallet_id is required")
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, s.q(`
+		UPDATE scan_cursors
+		SET cursor_id = 0, event_epoch = ?
+		WHERE wallet_id = ?
+	`), eventEpoch, walletID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		// MySQL reports 0 affected rows when the values are unchanged; the insert is then a no-op.
+		if _, err := s.execTxIgnoreUnique(ctx, tx, s.q(`
+			INSERT INTO scan_cursors (wallet_id, cursor_id, last_event_at, event_epoch)
+			VALUES (?, 0, NULL, ?)
+		`), walletID, eventEpoch); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Store) ScannerStatus(ctx context.Context) (lastCursor int64, lastEventAt *time.Time, err error) {
 	var (
 		maxCursor int64
@@ -1022,14 +1116,22 @@ func (s *Store) ApplyScanEvent(ctx context.Context, ev store.ScanEvent) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var cur int64
-	err = tx.QueryRowContext(ctx, s.q(`SELECT cursor_id FROM scan_cursors WHERE wallet_id = ?`), ev.WalletID).Scan(&cur)
+	ev.EventEpoch = strings.TrimSpace(ev.EventEpoch)
+
+	var (
+		cur      int64
+		curEpoch string
+	)
+	err = tx.QueryRowContext(ctx, s.q(`SELECT cursor_id, event_epoch FROM scan_cursors WHERE wallet_id = ?`), ev.WalletID).Scan(&cur, &curEpoch)
 	if errors.Is(err, sql.ErrNoRows) {
 		cur = 0
 		err = nil
 	}
 	if err != nil {
 		return err
+	}
+	if ev.EventEpoch != "" && curEpoch != "" && ev.EventEpoch != curEpoch {
+		return store.ErrEventEpochMismatch
 	}
 	if ev.Cursor <= cur {
 		return nil
@@ -1053,29 +1155,34 @@ func (s *Store) ApplyScanEvent(ctx context.Context, ev store.ScanEvent) error {
 	}
 	lastEventAtUnix := lastEventAt.Unix()
 
-	res, err := tx.ExecContext(ctx, s.q(`
+	// last_event_at is monotonic: replaying older events after a cursor reset never moves it back.
+	updateCursor := s.q(`
 		UPDATE scan_cursors
-		SET cursor_id = ?, last_event_at = ?
+		SET cursor_id = ?,
+		    last_event_at = CASE
+		      WHEN last_event_at IS NULL OR last_event_at < ? THEN ?
+		      ELSE last_event_at
+		    END,
+		    event_epoch = CASE WHEN ? = '' THEN event_epoch ELSE ? END
 		WHERE wallet_id = ? AND cursor_id < ?
-	`), ev.Cursor, lastEventAtUnix, ev.WalletID, ev.Cursor)
+	`)
+	res, err := tx.ExecContext(ctx, updateCursor,
+		ev.Cursor, lastEventAtUnix, lastEventAtUnix, ev.EventEpoch, ev.EventEpoch, ev.WalletID, ev.Cursor)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		inserted, err := s.execTxIgnoreUnique(ctx, tx, s.q(`
-			INSERT INTO scan_cursors (wallet_id, cursor_id, last_event_at)
-			VALUES (?, ?, ?)
-		`), ev.WalletID, ev.Cursor, lastEventAtUnix)
+			INSERT INTO scan_cursors (wallet_id, cursor_id, last_event_at, event_epoch)
+			VALUES (?, ?, ?, ?)
+		`), ev.WalletID, ev.Cursor, lastEventAtUnix, ev.EventEpoch)
 		if err != nil {
 			return err
 		}
 		if !inserted {
 			// Race: retry update.
-			if _, err := tx.ExecContext(ctx, s.q(`
-				UPDATE scan_cursors
-				SET cursor_id = ?, last_event_at = ?
-				WHERE wallet_id = ? AND cursor_id < ?
-			`), ev.Cursor, lastEventAtUnix, ev.WalletID, ev.Cursor); err != nil {
+			if _, err := tx.ExecContext(ctx, updateCursor,
+				ev.Cursor, lastEventAtUnix, lastEventAtUnix, ev.EventEpoch, ev.EventEpoch, ev.WalletID, ev.Cursor); err != nil {
 				return err
 			}
 		}
@@ -1144,7 +1251,7 @@ func (s *Store) UpdateInvoiceConfirmations(ctx context.Context, bestHeight int64
 		if required <= 0 {
 			required = 1
 		}
-		if (bestHeight-height+1) < required {
+		if (bestHeight - height + 1) < required {
 			continue
 		}
 

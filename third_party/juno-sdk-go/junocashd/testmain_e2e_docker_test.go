@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/JunoPayServer/juno-sdk-go/internal/testutil/containers"
+	"github.com/Abdullah1738/juno-sdk-go/internal/testutil/containers"
 )
 
 func TestMain(m *testing.M) {

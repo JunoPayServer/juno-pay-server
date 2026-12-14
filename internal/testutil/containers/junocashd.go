@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/moby/moby/api/pkg/stdcopy"
@@ -22,6 +24,7 @@ const (
 	defaultJunocashVersion = "0.9.13"
 	defaultRPCUser         = "rpcuser"
 	defaultRPCPassword     = "rpcpass"
+	nu62BranchID           = "5437f330"
 )
 
 type Junocashd struct {
@@ -37,6 +40,26 @@ func StartJunocashd(ctx context.Context) (*Junocashd, error) {
 	version := defaultJunocashVersion
 	rpcUser := defaultRPCUser
 	rpcPass := defaultRPCPassword
+
+	cmd := []string{
+		"-server=1",
+		"-txindex=1",
+		"-daemon=0",
+		"-printtoconsole=1",
+		"-datadir=/data",
+		"-rpcbind=0.0.0.0",
+		"-rpcallowip=0.0.0.0/0",
+		"-rpcport=8232",
+		"-rpcuser=" + rpcUser,
+		"-rpcpassword=" + rpcPass,
+	}
+	// Opt-in regtest NU6.2 activation (consensus branch id 5437f330) at a given height.
+	if h := strings.TrimSpace(os.Getenv("JUNO_TEST_NU62_HEIGHT")); h != "" {
+		if n, err := strconv.ParseUint(h, 10, 32); err != nil || n == 0 {
+			return nil, fmt.Errorf("invalid JUNO_TEST_NU62_HEIGHT %q", h)
+		}
+		cmd = append(cmd, "-nuparams="+nu62BranchID+":"+h)
+	}
 
 	req := testcontainers.ContainerRequest{
 		Name:          testContainerName("junopay-test-junocashd"),
@@ -65,19 +88,8 @@ func StartJunocashd(ctx context.Context) (*Junocashd, error) {
 			"com.junopayserver.test.role": "junocashd-regtest",
 		},
 		ExposedPorts: []string{"8232/tcp"},
-		Cmd: []string{
-			"-server=1",
-			"-txindex=1",
-			"-daemon=0",
-			"-printtoconsole=1",
-			"-datadir=/data",
-			"-rpcbind=0.0.0.0",
-			"-rpcallowip=0.0.0.0/0",
-			"-rpcport=8232",
-			"-rpcuser=" + rpcUser,
-			"-rpcpassword=" + rpcPass,
-		},
-		WaitingFor: wait.ForListeningPort("8232/tcp").WithStartupTimeout(90 * time.Second),
+		Cmd:          cmd,
+		WaitingFor:   wait.ForListeningPort("8232/tcp").WithStartupTimeout(90 * time.Second),
 	}
 	if os.Getenv("JUNO_TEST_LOG") != "" {
 		req.FromDockerfile.BuildLogWriter = os.Stdout

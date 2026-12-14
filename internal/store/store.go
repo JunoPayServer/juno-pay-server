@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/JunoPayServer/juno-pay-server/internal/domain"
@@ -13,6 +14,13 @@ var (
 	ErrNotFound  = errors.New("not found")
 	ErrConflict  = errors.New("conflict")
 	ErrForbidden = errors.New("forbidden")
+
+	// ErrWalletInUse is returned by SetMerchantWallet when the wallet_id or UFVK is already bound to
+	// another merchant. It wraps ErrConflict.
+	ErrWalletInUse = fmt.Errorf("%w: wallet_id or ufvk already bound to another merchant", ErrConflict)
+	// ErrEventEpochMismatch is returned by ApplyScanEvent when the event belongs to a different
+	// juno-scan event_epoch than the stored cursor. Callers must ResetScanCursor first. It wraps ErrConflict.
+	ErrEventEpochMismatch = fmt.Errorf("%w: scan event_epoch mismatch", ErrConflict)
 )
 
 type MerchantWallet struct {
@@ -95,12 +103,24 @@ type ReviewCaseFilter struct {
 }
 
 type ScanEvent struct {
-	WalletID   string
-	Cursor     int64
+	WalletID string
+	Cursor   int64
+	// EventEpoch is the juno-scan event_epoch the event (and Cursor) belongs to. Empty for
+	// scanners that predate event epochs; then the stored epoch is left unchanged.
+	EventEpoch string
 	Kind       string
 	Height     int64
 	Payload    json.RawMessage
 	OccurredAt time.Time
+}
+
+// ScanCursorState is the persisted juno-scan ingestion position for one wallet.
+type ScanCursorState struct {
+	WalletID   string
+	Cursor     int64
+	EventEpoch string
+	// LastEventAt is the newest applied event time; it is preserved across cursor resets.
+	LastEventAt *time.Time
 }
 
 type EventSinkCreate struct {
@@ -153,6 +173,14 @@ type Store interface {
 
 	// Scan ingestion + invoice accounting.
 	ScanCursor(ctx context.Context, walletID string) (cursor int64, err error)
+	// GetScanCursorState returns the cursor, event_epoch and last_event_at for a wallet
+	// (zero state when nothing has been applied yet).
+	GetScanCursorState(ctx context.Context, walletID string) (ScanCursorState, error)
+	// ResetScanCursor sets the wallet's cursor to 0 under eventEpoch, preserving last_event_at.
+	// Re-applying events after a reset is idempotent (no duplicate invoice/outbox events).
+	ResetScanCursor(ctx context.Context, walletID string, eventEpoch string) error
+	// ApplyScanEvent applies one event idempotently and advances the cursor (and event_epoch).
+	// last_event_at never moves backwards.
 	ApplyScanEvent(ctx context.Context, ev ScanEvent) error
 	// UpdateInvoiceConfirmations promotes pending deposits to "confirmed" based on the current chain tip height
 	// and each invoice's RequiredConfirmations value.

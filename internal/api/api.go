@@ -20,6 +20,7 @@ import (
 
 	"github.com/JunoPayServer/juno-pay-server/internal/domain"
 	"github.com/JunoPayServer/juno-pay-server/internal/outbox"
+	"github.com/JunoPayServer/juno-pay-server/internal/scanclient"
 	"github.com/JunoPayServer/juno-pay-server/internal/store"
 )
 
@@ -65,6 +66,14 @@ type TokenGenerator interface {
 
 type ScannerHealth interface {
 	Healthy(ctx context.Context) (bool, error)
+}
+
+// ScannerHealthDetailer is optionally implemented by a ScannerHealth to expose juno-scan health
+// details. When implemented, /v1/status and /v1/admin/status use it (one call) instead of Healthy
+// and add the optional scanner fields status, ready, scanned_height, scanner_lag, event_epoch and
+// history_complete.
+type ScannerHealthDetailer interface {
+	ScannerHealthDetails(ctx context.Context) (scanclient.HealthStatus, error)
 }
 
 type Server struct {
@@ -258,13 +267,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		s.observeUptime(s.clock.Now().UTC(), uptimeSeconds)
 	}
 
-	scannerConnected := false
-	if s.scanHealth != nil {
-		ok, err := s.scanHealth.Healthy(ctx)
-		if err == nil && ok {
-			scannerConnected = true
-		}
-	}
+	scannerJSON := s.scannerStatusJSON(ctx)
 
 	lastCursor, lastEventAt, err := s.st.ScannerStatus(ctx)
 	if err != nil {
@@ -290,16 +293,57 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 				"best_hash":      bestHash,
 				"uptime_seconds": uptimeAny,
 			},
-			"scanner": map[string]any{
-				"connected":           scannerConnected,
-				"last_cursor_applied": lastCursor,
-				"last_event_at":       lastEventAtAny,
-			},
+			"scanner": withScannerCursor(scannerJSON, lastCursor, lastEventAtAny),
 			"event_delivery": map[string]any{
 				"pending_deliveries": pendingDeliveries,
 			},
 		},
 	})
+}
+
+// scannerStatusJSON returns the scanner block of a status snapshot without the cursor fields.
+// "connected" stays true when juno-scan reports HTTP 200 with status "degraded" (e.g. wallet history
+// backfill in progress after a juno-scan upgrade); it is false on non-200, network or decode errors.
+func (s *Server) scannerStatusJSON(ctx context.Context) map[string]any {
+	out := map[string]any{"connected": false}
+	if s.scanHealth == nil {
+		return out
+	}
+	if d, ok := s.scanHealth.(ScannerHealthDetailer); ok {
+		h, err := d.ScannerHealthDetails(ctx)
+		if err != nil {
+			return out
+		}
+		out["connected"] = h.Connected()
+		if h.Status != "" {
+			out["status"] = h.Status
+		}
+		if h.Ready != nil {
+			out["ready"] = *h.Ready
+		}
+		if h.ScannedHeight != nil {
+			out["scanned_height"] = *h.ScannedHeight
+		}
+		if h.ScannerLag != nil {
+			out["scanner_lag"] = *h.ScannerLag
+		}
+		if h.EventEpoch != "" {
+			out["event_epoch"] = h.EventEpoch
+		}
+		if h.HistoryComplete != nil {
+			out["history_complete"] = *h.HistoryComplete
+		}
+		return out
+	}
+	ok, err := s.scanHealth.Healthy(ctx)
+	out["connected"] = err == nil && ok
+	return out
+}
+
+func withScannerCursor(scanner map[string]any, lastCursor int64, lastEventAt any) map[string]any {
+	scanner["last_cursor_applied"] = lastCursor
+	scanner["last_event_at"] = lastEventAt
+	return scanner
 }
 
 func (s *Server) handleInvoices(w http.ResponseWriter, r *http.Request) {
@@ -799,13 +843,7 @@ func (s *Server) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
 		restartsDetected, lastRestartAt = s.observeUptime(s.clock.Now().UTC(), uptimeSeconds)
 	}
 
-	scannerConnected := false
-	if s.scanHealth != nil {
-		ok, err := s.scanHealth.Healthy(ctx)
-		if err == nil && ok {
-			scannerConnected = true
-		}
-	}
+	scannerJSON := s.scannerStatusJSON(ctx)
 
 	lastCursor, lastEventAt, err := s.st.ScannerStatus(ctx)
 	if err != nil {
@@ -835,11 +873,7 @@ func (s *Server) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
 				"best_hash":      bestHash,
 				"uptime_seconds": uptimeAny,
 			},
-			"scanner": map[string]any{
-				"connected":           scannerConnected,
-				"last_cursor_applied": lastCursor,
-				"last_event_at":       lastEventAtAny,
-			},
+			"scanner": withScannerCursor(scannerJSON, lastCursor, lastEventAtAny),
 			"event_delivery": map[string]any{
 				"pending_deliveries": pendingDeliveries,
 			},
@@ -1088,6 +1122,10 @@ func (s *Server) handleAdminSetMerchantWallet(w http.ResponseWriter, r *http.Req
 		CoinType: req.CoinType,
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrWalletInUse) {
+			writeError(w, http.StatusConflict, "conflict", "wallet_id or ufvk already registered to another merchant")
+			return
+		}
 		if errors.Is(err, store.ErrConflict) {
 			writeError(w, http.StatusConflict, "conflict", "wallet already set")
 			return

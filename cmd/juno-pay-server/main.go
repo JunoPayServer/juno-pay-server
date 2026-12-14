@@ -22,7 +22,7 @@ import (
 	"github.com/JunoPayServer/juno-pay-server/internal/store"
 	mongostore "github.com/JunoPayServer/juno-pay-server/internal/store/mongo"
 	"github.com/JunoPayServer/juno-pay-server/internal/store/sqlstore"
-	"github.com/JunoPayServer/juno-sdk-go/junocashd"
+	"github.com/Abdullah1738/juno-sdk-go/junocashd"
 )
 
 func main() {

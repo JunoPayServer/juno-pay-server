@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/JunoPayServer/juno-pay-server/internal/store"
-	"github.com/JunoPayServer/juno-sdk-go/types"
+	"github.com/Abdullah1738/juno-sdk-go/types"
 )
 
 func TestAdmin_ReviewCases_ListResolveReject(t *testing.T) {

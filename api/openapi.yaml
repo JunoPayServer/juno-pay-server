@@ -1582,6 +1582,29 @@ components:
               anyOf:
                 - $ref: "#/components/schemas/Timestamp"
                 - type: "null"
+            status:
+              type: string
+              description: juno-scan health status, when reported. "degraded" (e.g. wallet history backfill in progress) still counts as connected.
+            ready:
+              type: boolean
+              description: juno-scan readiness, when reported.
+            scanned_height:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Last block height scanned by juno-scan, when reported.
+            scanner_lag:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Blocks between the node tip and juno-scan, when reported.
+            event_epoch:
+              type: string
+              pattern: "^[0-9a-f]{64}$"
+              description: Current juno-scan event journal epoch, when reported.
+            history_complete:
+              type: boolean
+              description: Whether juno-scan finished wallet history backfill, when reported.
         event_delivery:
           type: object
           required: [pending_deliveries]

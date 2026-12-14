@@ -3,7 +3,7 @@ module github.com/JunoPayServer/juno-pay-server
 go 1.27.5
 
 require (
-	github.com/JunoPayServer/juno-sdk-go v0.0.0-20251229054749-2b65e857fd17
+	github.com/Abdullah1738/juno-sdk-go v1.5.0
 	github.com/go-sql-driver/mysql v1.9.3
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/moby/moby/api v1.56.1
@@ -90,4 +90,4 @@ require (
 	modernc.org/memory v1.11.0 // indirect
 )
 
-replace github.com/JunoPayServer/juno-sdk-go => ./third_party/juno-sdk-go
+replace github.com/Abdullah1738/juno-sdk-go => ./third_party/juno-sdk-go
