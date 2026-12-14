@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Abdullah1738/juno-sdk-go/types"
 	"github.com/JunoPayServer/juno-pay-server/internal/domain"
 	"github.com/JunoPayServer/juno-pay-server/internal/store"
 	mongostore "github.com/JunoPayServer/juno-pay-server/internal/store/mongo"
 	"github.com/JunoPayServer/juno-pay-server/internal/store/sqlstore"
 	"github.com/JunoPayServer/juno-pay-server/internal/testutil/containers"
-	"github.com/Abdullah1738/juno-sdk-go/types"
 )
 
 func TestStore_Postgres_Conformance(t *testing.T) {

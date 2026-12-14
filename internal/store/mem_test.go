@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/JunoPayServer/juno-pay-server/internal/domain"
 	"github.com/Abdullah1738/juno-sdk-go/types"
+	"github.com/JunoPayServer/juno-pay-server/internal/domain"
 )
 
 func TestMemStore_MerchantLifecycle(t *testing.T) {

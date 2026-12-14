@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Abdullah1738/juno-sdk-go/types"
 	"github.com/JunoPayServer/juno-pay-server/internal/domain"
 	"github.com/JunoPayServer/juno-pay-server/internal/store"
-	"github.com/Abdullah1738/juno-sdk-go/types"
 )
 
 type alwaysHealthy struct{ ok bool }

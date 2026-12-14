@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Abdullah1738/juno-sdk-go/junocashd"
 	"github.com/JunoPayServer/juno-pay-server/internal/api"
 	"github.com/JunoPayServer/juno-pay-server/internal/ingest"
 	"github.com/JunoPayServer/juno-pay-server/internal/keys"
@@ -22,7 +23,6 @@ import (
 	"github.com/JunoPayServer/juno-pay-server/internal/store"
 	mongostore "github.com/JunoPayServer/juno-pay-server/internal/store/mongo"
 	"github.com/JunoPayServer/juno-pay-server/internal/store/sqlstore"
-	"github.com/Abdullah1738/juno-sdk-go/junocashd"
 )
 
 func main() {
