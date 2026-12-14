@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/docker/go-connections/nat"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
@@ -34,7 +33,7 @@ func StartPostgres(ctx context.Context) (*Postgres, error) {
 			"POSTGRES_DB":       db,
 		},
 		ExposedPorts: []string{"5432/tcp"},
-		WaitingFor:   wait.ForListeningPort(nat.Port("5432/tcp")).WithStartupTimeout(90 * time.Second),
+		WaitingFor:   wait.ForListeningPort("5432/tcp").WithStartupTimeout(90 * time.Second),
 	}
 
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{ContainerRequest: req, Started: true})
@@ -47,7 +46,7 @@ func StartPostgres(ctx context.Context) (*Postgres, error) {
 		_ = c.Terminate(ctx)
 		return nil, err
 	}
-	port, err := c.MappedPort(ctx, nat.Port("5432/tcp"))
+	port, err := c.MappedPort(ctx, "5432/tcp")
 	if err != nil {
 		_ = c.Terminate(ctx)
 		return nil, err

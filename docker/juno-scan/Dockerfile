@@ -15,7 +15,7 @@ RUN git checkout "${JUNO_SCAN_REF}"
 
 RUN cargo build --release --manifest-path rust/scan/Cargo.toml
 
-FROM --platform=linux/amd64 golang:1.24-bookworm AS go-build
+FROM --platform=linux/amd64 golang:1.27-bookworm AS go-build
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \

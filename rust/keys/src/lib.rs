@@ -273,4 +273,42 @@ mod tests {
         .expect("expected0_internal");
         assert_eq!(addr0_internal, expected0_internal);
     }
+
+    /// Vectors recorded with orchard 0.11.0 / zip32 0.2.1. Derivation must stay
+    /// byte-identical across dependency upgrades so existing merchant UFVKs keep
+    /// producing the same invoice addresses.
+    #[test]
+    fn derivation_matches_recorded_vectors() {
+        let vectors = include_str!("testdata/derivation_vectors.txt");
+        let seeds: [[u8; 64]; 2] = [[7u8; 64], [0x2au8; 64]];
+        let mut checked = 0;
+
+        for line in vectors.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let f: Vec<&str> = line.split('|').collect();
+            assert_eq!(f.len(), 8, "malformed vector: {line}");
+            let seed = seeds[f[0].parse::<usize>().expect("seed index")];
+            let ua_hrp = f[1].to_string();
+
+            let ufvk = ufvk_from_seed(&UFVKFromSeedRequest {
+                seed_base64: base64::engine::general_purpose::STANDARD.encode(seed),
+                ua_hrp: ua_hrp.clone(),
+                coin_type: f[2].parse().expect("coin type"),
+                account: f[3].parse().expect("account"),
+            })
+            .expect("ufvk");
+            assert_eq!(ufvk, f[4], "ufvk mismatch: {line}");
+
+            let addr = address_from_ufvk(&AddressFromUFVKRequest {
+                ufvk,
+                ua_hrp,
+                scope: f[5].to_string(),
+                index: f[6].parse().expect("index"),
+            })
+            .expect("address");
+            assert_eq!(addr, f[7], "address mismatch: {line}");
+            checked += 1;
+        }
+
+        assert_eq!(checked, 64);
+    }
 }

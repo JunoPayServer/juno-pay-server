@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/docker/go-connections/nat"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
@@ -28,7 +27,7 @@ func StartRabbitMQ(ctx context.Context) (*RabbitMQ, error) {
 			"RABBITMQ_DEFAULT_USER": "guest",
 			"RABBITMQ_DEFAULT_PASS": "guest",
 		},
-		WaitingFor: wait.ForListeningPort(nat.Port("5672/tcp")).WithStartupTimeout(90 * time.Second),
+		WaitingFor: wait.ForListeningPort("5672/tcp").WithStartupTimeout(90 * time.Second),
 	}
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{ContainerRequest: req, Started: true})
 	if err != nil {
@@ -40,7 +39,7 @@ func StartRabbitMQ(ctx context.Context) (*RabbitMQ, error) {
 		_ = c.Terminate(ctx)
 		return nil, err
 	}
-	p, err := c.MappedPort(ctx, nat.Port("5672/tcp"))
+	p, err := c.MappedPort(ctx, "5672/tcp")
 	if err != nil {
 		_ = c.Terminate(ctx)
 		return nil, err

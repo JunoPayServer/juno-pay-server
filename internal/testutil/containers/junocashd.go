@@ -11,9 +11,9 @@ import (
 	"runtime"
 	"time"
 
-	build "github.com/docker/docker/api/types/build"
-	"github.com/docker/docker/pkg/stdcopy"
-	"github.com/docker/go-connections/nat"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/client"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
@@ -47,9 +47,11 @@ func StartJunocashd(ctx context.Context) (*Junocashd, error) {
 			BuildArgs: map[string]*string{
 				"JUNOCASH_VERSION": &version,
 			},
-			BuildOptionsModifier: func(opts *build.ImageBuildOptions) {
-				opts.Platform = "linux/amd64"
-				opts.Version = build.BuilderBuildKit
+			BuildOptionsModifier: func(opts *client.ImageBuildOptions) {
+				// Requesting BuildKit over the raw build API needs a client session
+				// that testcontainers does not open, so the daemon rejects the
+				// request. The classic builder handles this Dockerfile fine.
+				opts.Platforms = []ocispec.Platform{{OS: "linux", Architecture: "amd64"}}
 			},
 		},
 		Env: map[string]string{
@@ -75,7 +77,7 @@ func StartJunocashd(ctx context.Context) (*Junocashd, error) {
 			"-rpcuser=" + rpcUser,
 			"-rpcpassword=" + rpcPass,
 		},
-		WaitingFor: wait.ForListeningPort(nat.Port("8232/tcp")).WithStartupTimeout(90 * time.Second),
+		WaitingFor: wait.ForListeningPort("8232/tcp").WithStartupTimeout(90 * time.Second),
 	}
 	if os.Getenv("JUNO_TEST_LOG") != "" {
 		req.FromDockerfile.BuildLogWriter = os.Stdout
@@ -98,7 +100,7 @@ func StartJunocashd(ctx context.Context) (*Junocashd, error) {
 		return nil, err
 	}
 
-	rpcPort, err := c.MappedPort(ctx, nat.Port("8232/tcp"))
+	rpcPort, err := c.MappedPort(ctx, "8232/tcp")
 	if err != nil {
 		_ = c.Terminate(ctx)
 		return nil, err
@@ -144,7 +146,7 @@ func (j *Junocashd) Restart(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("junocashd host: %w", err)
 	}
-	rpcPort, err := j.c.MappedPort(ctx, nat.Port("8232/tcp"))
+	rpcPort, err := j.c.MappedPort(ctx, "8232/tcp")
 	if err != nil {
 		return fmt.Errorf("junocashd RPC port: %w", err)
 	}
