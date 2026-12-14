@@ -25,7 +25,7 @@ build: rust-build admin-embed
 	go build -tags=adminui -o $(BIN) ./cmd/juno-pay-server
 
 rust-build:
-	cargo build --release --manifest-path $(RUST_MANIFEST)
+	cargo build --release --locked --manifest-path $(RUST_MANIFEST)
 
 rust-test:
 	cargo test --manifest-path $(RUST_MANIFEST)
