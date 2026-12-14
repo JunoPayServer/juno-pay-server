@@ -28,7 +28,7 @@ rust-build:
 	cargo build --release --locked --manifest-path $(RUST_MANIFEST)
 
 rust-test:
-	cargo test --manifest-path $(RUST_MANIFEST)
+	cargo test --locked --manifest-path $(RUST_MANIFEST)
 
 test-unit: admin-embed
 	CGO_ENABLED=0 go test $(TESTFLAGS) -tags=adminui $(GO_PACKAGES)

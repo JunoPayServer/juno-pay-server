@@ -39,13 +39,13 @@ services:
   juno-scan:
     container_name: juno-pay-server-scan
     platform: linux/amd64
-    image: juno-pay-server/juno-scan:${JUNO_SCAN_REF:-fcd02df03cf09b482f95be070b8fa9894d5c0222}
+    image: juno-pay-server/juno-scan:${JUNO_SCAN_REF:-7e4a28192f2b522595272ef4040a9c7eead9bc53}
     build:
       context: .
       dockerfile: docker/juno-scan/Dockerfile
       args:
         JUNO_SCAN_REPO: ${JUNO_SCAN_REPO:-https://github.com/junocash-tools/juno-scan.git}
-        JUNO_SCAN_REF: ${JUNO_SCAN_REF:-fcd02df03cf09b482f95be070b8fa9894d5c0222}
+        JUNO_SCAN_REF: ${JUNO_SCAN_REF:-7e4a28192f2b522595272ef4040a9c7eead9bc53}
     depends_on:
       junocashd:
         condition: service_healthy
