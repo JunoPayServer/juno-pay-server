@@ -104,6 +104,9 @@ func (i *Ingestor) syncWallet(ctx context.Context, w store.MerchantWallet) error
 
 	// Replaying from cursor 0 (first sync, or after a reset) coalesces each deposit's history to its
 	// latest event so replayed historical reorg events cannot transiently downgrade invoices.
+	// Coalescing is best-effort: it works per replayFlushThreshold batch, and a replay that fails
+	// mid-apply resumes next pass from the partly advanced cursor without coalescing. Applying is
+	// idempotent either way; only a transient downgrade of an already-paid invoice is possible then.
 	replay := cursor == 0
 	var pending []scanclient.WalletEvent
 	resets := 0
