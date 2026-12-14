@@ -33,7 +33,12 @@ func StartPostgres(ctx context.Context) (*Postgres, error) {
 			"POSTGRES_DB":       db,
 		},
 		ExposedPorts: []string{"5432/tcp"},
-		WaitingFor:   wait.ForListeningPort("5432/tcp").WithStartupTimeout(90 * time.Second),
+		// The entrypoint briefly runs a temporary server for initdb and then
+		// restarts, so wait for the second readiness line as well as the port.
+		WaitingFor: wait.ForAll(
+			wait.ForListeningPort("5432/tcp"),
+			wait.ForLog("database system is ready to accept connections").WithOccurrence(2),
+		).WithStartupTimeout(90 * time.Second),
 	}
 
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{ContainerRequest: req, Started: true})
