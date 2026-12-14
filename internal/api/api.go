@@ -69,9 +69,9 @@ type ScannerHealth interface {
 }
 
 // ScannerHealthDetailer is optionally implemented by a ScannerHealth to expose juno-scan health
-// details. When implemented, /v1/status and /v1/admin/status use it (one call) instead of Healthy
-// and add the optional scanner fields status, ready, scanned_height, scanner_lag, event_epoch and
-// history_complete.
+// details. When implemented, the cached scanner health probe uses it (one call) instead of Healthy,
+// and /v1/admin/status adds the optional scanner fields status, ready, scanned_height, scanner_lag,
+// event_epoch and history_complete. Public /v1/status only ever reports connected.
 type ScannerHealthDetailer interface {
 	ScannerHealthDetails(ctx context.Context) (scanclient.HealthStatus, error)
 }
@@ -84,8 +84,9 @@ type Server struct {
 	clock    Clock
 	tokenGen TokenGenerator
 
-	scanHealth ScannerHealth
-	adminUI    http.Handler
+	scanHealth      ScannerHealth
+	scanHealthCache scannerHealthCache
+	adminUI         http.Handler
 
 	adminEnabled    bool
 	adminPassHash   [32]byte
@@ -124,6 +125,8 @@ func New(st store.Store, deriver Deriver, tip TipSource, clock Clock, tokenGen T
 		tip:      tip,
 		clock:    clock,
 		tokenGen: tokenGen,
+
+		scanHealthCache: scannerHealthCache{ttl: defaultScannerHealthCacheTTL},
 	}
 
 	for _, opt := range opts {
@@ -267,7 +270,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		s.observeUptime(s.clock.Now().UTC(), uptimeSeconds)
 	}
 
-	scannerJSON := s.scannerStatusJSON(ctx)
+	scannerJSON := s.scannerStatusJSON(ctx, false)
 
 	lastCursor, lastEventAt, err := s.st.ScannerStatus(ctx)
 	if err != nil {
@@ -301,42 +304,36 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// scannerStatusJSON returns the scanner block of a status snapshot without the cursor fields.
-// "connected" stays true when juno-scan reports HTTP 200 with status "degraded" (e.g. wallet history
-// backfill in progress after a juno-scan upgrade); it is false on non-200, network or decode errors.
-func (s *Server) scannerStatusJSON(ctx context.Context) map[string]any {
-	out := map[string]any{"connected": false}
-	if s.scanHealth == nil {
+// scannerStatusJSON returns the scanner block of a status snapshot without the cursor fields,
+// served from the cached health snapshot (see scannerHealth). "connected" is true when juno-scan
+// answers HTTP 200 with status "ok" or "degraded" (degraded is permanent for wallets without a
+// history backfill); it is false on non-200, network, decode or unknown-status errors. The optional
+// diagnostic fields are only added for the authenticated admin snapshot.
+func (s *Server) scannerStatusJSON(ctx context.Context, detailed bool) map[string]any {
+	h := s.scannerHealth(ctx)
+	out := map[string]any{"connected": h.connected}
+	if !detailed || h.details == nil {
 		return out
 	}
-	if d, ok := s.scanHealth.(ScannerHealthDetailer); ok {
-		h, err := d.ScannerHealthDetails(ctx)
-		if err != nil {
-			return out
-		}
-		out["connected"] = h.Connected()
-		if h.Status != "" {
-			out["status"] = h.Status
-		}
-		if h.Ready != nil {
-			out["ready"] = *h.Ready
-		}
-		if h.ScannedHeight != nil {
-			out["scanned_height"] = *h.ScannedHeight
-		}
-		if h.ScannerLag != nil {
-			out["scanner_lag"] = *h.ScannerLag
-		}
-		if h.EventEpoch != "" {
-			out["event_epoch"] = h.EventEpoch
-		}
-		if h.HistoryComplete != nil {
-			out["history_complete"] = *h.HistoryComplete
-		}
-		return out
+	d := h.details
+	if d.Status != "" {
+		out["status"] = d.Status
 	}
-	ok, err := s.scanHealth.Healthy(ctx)
-	out["connected"] = err == nil && ok
+	if d.Ready != nil {
+		out["ready"] = *d.Ready
+	}
+	if d.ScannedHeight != nil {
+		out["scanned_height"] = *d.ScannedHeight
+	}
+	if d.ScannerLag != nil {
+		out["scanner_lag"] = *d.ScannerLag
+	}
+	if d.EventEpoch != "" {
+		out["event_epoch"] = d.EventEpoch
+	}
+	if d.HistoryComplete != nil {
+		out["history_complete"] = *d.HistoryComplete
+	}
 	return out
 }
 
@@ -843,7 +840,7 @@ func (s *Server) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
 		restartsDetected, lastRestartAt = s.observeUptime(s.clock.Now().UTC(), uptimeSeconds)
 	}
 
-	scannerJSON := s.scannerStatusJSON(ctx)
+	scannerJSON := s.scannerStatusJSON(ctx, true)
 
 	lastCursor, lastEventAt, err := s.st.ScannerStatus(ctx)
 	if err != nil {
