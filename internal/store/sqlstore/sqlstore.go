@@ -2546,13 +2546,26 @@ func (s *Store) enqueueOutboxForInvoiceEventTx(ctx context.Context, tx *sql.Tx, 
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-
+	// Read all sink ids before inserting: Postgres (pgx) and MySQL cannot run another statement on
+	// the transaction's connection while a result set is still open ("bad connection"/"busy buffer").
+	var sinkIDs []string
 	for rows.Next() {
 		var sinkID string
 		if err := rows.Scan(&sinkID); err != nil {
+			_ = rows.Close()
 			return err
 		}
+		sinkIDs = append(sinkIDs, sinkID)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+
+	for _, sinkID := range sinkIDs {
 		deliveryID, err := newID("del")
 		if err != nil {
 			return err
@@ -2570,9 +2583,6 @@ func (s *Store) enqueueOutboxForInvoiceEventTx(ctx context.Context, tx *sql.Tx, 
 		); err != nil {
 			return err
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
 	}
 
 	return nil
