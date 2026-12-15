@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Abdullah1738/juno-sdk-go/junocashd"
 	"github.com/JunoPayServer/juno-pay-server/internal/api"
 	"github.com/JunoPayServer/juno-pay-server/internal/testutil/containers"
-	"github.com/JunoPayServer/juno-sdk-go/junocashd"
 )
 
 func TestJunocashdTip_UptimeUnsupported(t *testing.T) {

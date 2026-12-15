@@ -87,7 +87,8 @@ func (mysqlDialect) schemaStmts() []string {
 		`CREATE TABLE IF NOT EXISTS scan_cursors (
 			wallet_id VARCHAR(64) PRIMARY KEY,
 			cursor_id BIGINT NOT NULL,
-			last_event_at BIGINT NULL
+			last_event_at BIGINT NULL,
+			event_epoch VARCHAR(64) NOT NULL DEFAULT ''
 		) ENGINE=InnoDB`,
 
 		`CREATE TABLE IF NOT EXISTS deposits (

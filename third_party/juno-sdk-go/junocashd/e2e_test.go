@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/JunoPayServer/juno-sdk-go/internal/testutil"
-	"github.com/JunoPayServer/juno-sdk-go/junocashd"
+	"github.com/Abdullah1738/juno-sdk-go/internal/testutil"
+	"github.com/Abdullah1738/juno-sdk-go/junocashd"
 )
 
 func TestJunocashdAndCLI_E2E(t *testing.T) {

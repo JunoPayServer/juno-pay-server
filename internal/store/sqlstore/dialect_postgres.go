@@ -83,7 +83,8 @@ func (postgresDialect) schemaStmts() []string {
 		`CREATE TABLE IF NOT EXISTS scan_cursors (
 			wallet_id TEXT PRIMARY KEY,
 			cursor_id BIGINT NOT NULL,
-			last_event_at BIGINT
+			last_event_at BIGINT,
+			event_epoch TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE TABLE IF NOT EXISTS deposits (
 			seq BIGSERIAL PRIMARY KEY,

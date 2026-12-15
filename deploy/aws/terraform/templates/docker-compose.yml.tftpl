@@ -50,10 +50,12 @@ services:
     volumes:
       - /opt/${name_prefix}/data/juno-scan:/data
     healthcheck:
+      # juno-scan v1.5.1 /v1/health walks its whole Orchard action index on every call: keep probes sparse.
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/v1/health"]
-      interval: 5s
-      timeout: 2s
-      retries: 60
+      interval: 10s
+      timeout: 5s
+      start_period: 5s
+      retries: 30
 
   juno-pay-server:
     image: ${image_juno_pay}

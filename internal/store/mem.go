@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Abdullah1738/juno-sdk-go/types"
 	"github.com/JunoPayServer/juno-pay-server/internal/domain"
-	"github.com/JunoPayServer/juno-sdk-go/types"
 )
 
 type MemStore struct {
@@ -45,6 +45,7 @@ type MemStore struct {
 
 	scanCursor      map[string]int64     // wallet_id -> last applied cursor
 	scanLastEventAt map[string]time.Time // wallet_id -> last applied event time
+	scanEventEpoch  map[string]string    // wallet_id -> juno-scan event_epoch of scanCursor
 	deposits        map[string]depositRecord
 
 	invoiceEventSeq int64
@@ -116,6 +117,7 @@ func NewMem() *MemStore {
 		apiKeysByHash:     make(map[string]string),
 		scanCursor:        make(map[string]int64),
 		scanLastEventAt:   make(map[string]time.Time),
+		scanEventEpoch:    make(map[string]string),
 		deposits:          make(map[string]depositRecord),
 		invoiceEvents:     make(map[string][]domain.InvoiceEvent),
 		reviewCases:       make(map[string]reviewRecord),
@@ -213,6 +215,14 @@ func (s *MemStore) SetMerchantWallet(_ context.Context, merchantID string, w Mer
 	}
 	if _, ok := s.merchantWallet[merchantID]; ok {
 		return MerchantWallet{}, ErrConflict
+	}
+	for otherMerchantID, other := range s.merchantWallet {
+		if otherMerchantID == merchantID {
+			continue
+		}
+		if other.WalletID == w.WalletID || other.UFVK == w.UFVK {
+			return MerchantWallet{}, ErrWalletInUse
+		}
 	}
 
 	w.CreatedAt = time.Now().UTC()
@@ -562,6 +572,37 @@ func (s *MemStore) ScanCursor(_ context.Context, walletID string) (int64, error)
 	return s.scanCursor[walletID], nil
 }
 
+func (s *MemStore) GetScanCursorState(_ context.Context, walletID string) (ScanCursorState, error) {
+	walletID = strings.TrimSpace(walletID)
+	if walletID == "" {
+		return ScanCursorState{}, domain.NewError(domain.ErrInvalidArgument, "wallet_id is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := ScanCursorState{
+		WalletID:   walletID,
+		Cursor:     s.scanCursor[walletID],
+		EventEpoch: s.scanEventEpoch[walletID],
+	}
+	if t, ok := s.scanLastEventAt[walletID]; ok && !t.IsZero() {
+		tt := t.UTC()
+		out.LastEventAt = &tt
+	}
+	return out, nil
+}
+
+func (s *MemStore) ResetScanCursor(_ context.Context, walletID string, eventEpoch string) error {
+	walletID = strings.TrimSpace(walletID)
+	if walletID == "" {
+		return domain.NewError(domain.ErrInvalidArgument, "wallet_id is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.scanCursor[walletID] = 0
+	s.scanEventEpoch[walletID] = strings.TrimSpace(eventEpoch)
+	return nil
+}
+
 func (s *MemStore) ApplyScanEvent(_ context.Context, ev ScanEvent) error {
 	ev.WalletID = strings.TrimSpace(ev.WalletID)
 	ev.Kind = strings.TrimSpace(ev.Kind)
@@ -575,6 +616,10 @@ func (s *MemStore) ApplyScanEvent(_ context.Context, ev ScanEvent) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	ev.EventEpoch = strings.TrimSpace(ev.EventEpoch)
+	if cur := s.scanEventEpoch[ev.WalletID]; ev.EventEpoch != "" && cur != "" && ev.EventEpoch != cur {
+		return ErrEventEpochMismatch
+	}
 	if cur := s.scanCursor[ev.WalletID]; ev.Cursor <= cur {
 		return nil
 	}
@@ -611,11 +656,17 @@ func (s *MemStore) ApplyScanEvent(_ context.Context, ev ScanEvent) error {
 	}
 
 	s.scanCursor[ev.WalletID] = ev.Cursor
+	if ev.EventEpoch != "" {
+		s.scanEventEpoch[ev.WalletID] = ev.EventEpoch
+	}
 	t := ev.OccurredAt.UTC()
 	if ev.OccurredAt.IsZero() {
 		t = time.Now().UTC()
 	}
-	s.scanLastEventAt[ev.WalletID] = t
+	// Monotonic: replaying older events after a cursor reset never moves last_event_at back.
+	if prev, ok := s.scanLastEventAt[ev.WalletID]; !ok || t.After(prev) {
+		s.scanLastEventAt[ev.WalletID] = t
+	}
 	return nil
 }
 

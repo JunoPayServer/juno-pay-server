@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Abdullah1738/juno-sdk-go/types"
 	"github.com/JunoPayServer/juno-pay-server/internal/domain"
 	"github.com/JunoPayServer/juno-pay-server/internal/store"
-	"github.com/JunoPayServer/juno-sdk-go/types"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
@@ -486,7 +486,37 @@ func (s *Store) SetMerchantWallet(ctx context.Context, merchantID string, w stor
 		"created_at":         nowUnix,
 	}
 
-	if _, err := s.c("merchant_wallets").InsertOne(ctx, doc); err != nil {
+	session, err := s.client.StartSession()
+	if err != nil {
+		return store.MerchantWallet{}, err
+	}
+	defer session.EndSession(ctx)
+
+	_, err = session.WithTransaction(ctx, func(sessCtx mongo.SessionContext) (any, error) {
+		// A wallet_id or UFVK may only be bound to one merchant (juno-scan refuses duplicate UFVKs).
+		var other struct {
+			ID string `bson:"_id"`
+		}
+		err := s.c("merchant_wallets").FindOne(sessCtx, bson.M{
+			"_id": bson.M{"$ne": merchantID},
+			"$or": bson.A{
+				bson.M{"wallet_id": w.WalletID},
+				bson.M{"ufvk": w.UFVK},
+			},
+		}).Decode(&other)
+		if err == nil {
+			return nil, store.ErrWalletInUse
+		}
+		if !errors.Is(err, mongo.ErrNoDocuments) {
+			return nil, err
+		}
+		_, err = s.c("merchant_wallets").InsertOne(sessCtx, doc)
+		return nil, err
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrWalletInUse) {
+			return store.MerchantWallet{}, store.ErrWalletInUse
+		}
 		if isDuplicateKey(err) {
 			return store.MerchantWallet{}, store.ErrConflict
 		}
@@ -1121,6 +1151,54 @@ func (s *Store) ScanCursor(ctx context.Context, walletID string) (cursor int64, 
 	return doc.Cursor, nil
 }
 
+func (s *Store) GetScanCursorState(ctx context.Context, walletID string) (store.ScanCursorState, error) {
+	walletID = strings.TrimSpace(walletID)
+	if walletID == "" {
+		return store.ScanCursorState{}, domain.NewError(domain.ErrInvalidArgument, "wallet_id is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	out := store.ScanCursorState{WalletID: walletID}
+	var doc struct {
+		Cursor      int64  `bson:"cursor"`
+		EventEpoch  string `bson:"event_epoch"`
+		LastEventAt *int64 `bson:"last_event_at"`
+	}
+	err := s.c("scan_cursors").FindOne(ctx, bson.M{"_id": walletID}).Decode(&doc)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return out, nil
+	}
+	if err != nil {
+		return store.ScanCursorState{}, err
+	}
+	out.Cursor = doc.Cursor
+	out.EventEpoch = doc.EventEpoch
+	if doc.LastEventAt != nil {
+		t := time.Unix(*doc.LastEventAt, 0).UTC()
+		out.LastEventAt = &t
+	}
+	return out, nil
+}
+
+func (s *Store) ResetScanCursor(ctx context.Context, walletID string, eventEpoch string) error {
+	walletID = strings.TrimSpace(walletID)
+	if walletID == "" {
+		return domain.NewError(domain.ErrInvalidArgument, "wallet_id is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// last_event_at is intentionally left untouched.
+	_, err := s.c("scan_cursors").UpdateOne(ctx,
+		bson.M{"_id": walletID},
+		bson.M{"$set": bson.M{"cursor": int64(0), "event_epoch": strings.TrimSpace(eventEpoch)}},
+		options.Update().SetUpsert(true),
+	)
+	return err
+}
+
 func (s *Store) ScannerStatus(ctx context.Context) (lastCursor int64, lastEventAt *time.Time, err error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1170,6 +1248,7 @@ func (s *Store) PendingDeliveries(ctx context.Context) (count int64, err error) 
 func (s *Store) ApplyScanEvent(ctx context.Context, ev store.ScanEvent) error {
 	ev.WalletID = strings.TrimSpace(ev.WalletID)
 	ev.Kind = strings.TrimSpace(ev.Kind)
+	ev.EventEpoch = strings.TrimSpace(ev.EventEpoch)
 	if ev.WalletID == "" {
 		return domain.NewError(domain.ErrInvalidArgument, "wallet_id is required")
 	}
@@ -1188,7 +1267,8 @@ func (s *Store) ApplyScanEvent(ctx context.Context, ev store.ScanEvent) error {
 
 	_, err = session.WithTransaction(ctx, func(sessCtx mongo.SessionContext) (any, error) {
 		var curDoc struct {
-			Cursor int64 `bson:"cursor"`
+			Cursor     int64  `bson:"cursor"`
+			EventEpoch string `bson:"event_epoch"`
 		}
 		err := s.c("scan_cursors").FindOne(sessCtx, bson.M{"_id": ev.WalletID}).Decode(&curDoc)
 		if errors.Is(err, mongo.ErrNoDocuments) {
@@ -1197,6 +1277,9 @@ func (s *Store) ApplyScanEvent(ctx context.Context, ev store.ScanEvent) error {
 		}
 		if err != nil {
 			return nil, err
+		}
+		if ev.EventEpoch != "" && curDoc.EventEpoch != "" && ev.EventEpoch != curDoc.EventEpoch {
+			return nil, store.ErrEventEpochMismatch
 		}
 		if ev.Cursor <= curDoc.Cursor {
 			return nil, nil
@@ -1221,7 +1304,12 @@ func (s *Store) ApplyScanEvent(ctx context.Context, ev store.ScanEvent) error {
 		lastUnix := lastEventAt.Unix()
 
 		filter := bson.M{"_id": ev.WalletID}
-		update := bson.M{"$set": bson.M{"cursor": ev.Cursor, "last_event_at": lastUnix}}
+		set := bson.M{"cursor": ev.Cursor}
+		if ev.EventEpoch != "" {
+			set["event_epoch"] = ev.EventEpoch
+		}
+		// $max keeps last_event_at monotonic when older events are replayed after a cursor reset.
+		update := bson.M{"$set": set, "$max": bson.M{"last_event_at": lastUnix}}
 		_, err = s.c("scan_cursors").UpdateOne(sessCtx, filter, update, options.Update().SetUpsert(true))
 		return nil, err
 	})
@@ -1289,7 +1377,7 @@ func (s *Store) UpdateInvoiceConfirmations(ctx context.Context, bestHeight int64
 			if required <= 0 {
 				required = 1
 			}
-			if (bestHeight-d.Height+1) < required {
+			if (bestHeight - d.Height + 1) < required {
 				continue
 			}
 

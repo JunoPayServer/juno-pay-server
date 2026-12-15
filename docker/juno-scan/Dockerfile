@@ -1,7 +1,7 @@
 FROM --platform=linux/amd64 rust:1.86-bookworm AS rust-build
 
 ARG JUNO_SCAN_REPO=https://github.com/junocash-tools/juno-scan.git
-ARG JUNO_SCAN_REF=7e4a28192f2b522595272ef4040a9c7eead9bc53
+ARG JUNO_SCAN_REF=055ed4a1cb20ac296b26c8fd2bc77e2b86be853d
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \

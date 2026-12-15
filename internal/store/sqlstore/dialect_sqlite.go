@@ -78,7 +78,8 @@ func (sqliteDialect) schemaStmts() []string {
 		`CREATE TABLE IF NOT EXISTS scan_cursors (
 			wallet_id TEXT PRIMARY KEY,
 			cursor_id INTEGER NOT NULL,
-			last_event_at INTEGER
+			last_event_at INTEGER,
+			event_epoch TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE TABLE IF NOT EXISTS deposits (
 			seq INTEGER PRIMARY KEY AUTOINCREMENT,

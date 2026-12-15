@@ -39,13 +39,13 @@ services:
   juno-scan:
     container_name: juno-pay-server-scan
     platform: linux/amd64
-    image: juno-pay-server/juno-scan:${JUNO_SCAN_REF:-7e4a28192f2b522595272ef4040a9c7eead9bc53}
+    image: juno-pay-server/juno-scan:${JUNO_SCAN_REF:-055ed4a1cb20ac296b26c8fd2bc77e2b86be853d}
     build:
       context: .
       dockerfile: docker/juno-scan/Dockerfile
       args:
         JUNO_SCAN_REPO: ${JUNO_SCAN_REPO:-https://github.com/junocash-tools/juno-scan.git}
-        JUNO_SCAN_REF: ${JUNO_SCAN_REF:-7e4a28192f2b522595272ef4040a9c7eead9bc53}
+        JUNO_SCAN_REF: ${JUNO_SCAN_REF:-055ed4a1cb20ac296b26c8fd2bc77e2b86be853d}
     depends_on:
       junocashd:
         condition: service_healthy
@@ -63,10 +63,12 @@ services:
     volumes:
       - junoscan-data:/data
     healthcheck:
+      # juno-scan v1.5.1 /v1/health walks its whole Orchard action index on every call: keep probes sparse.
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/v1/health"]
-      interval: 2s
-      timeout: 2s
-      retries: 60
+      interval: 10s
+      timeout: 5s
+      start_period: 5s
+      retries: 30
 
   juno-pay-server:
     container_name: juno-pay-server

@@ -1574,10 +1574,12 @@ components:
           properties:
             connected:
               type: boolean
+              description: True when juno-scan answers its health check with status "ok" or "degraded".
             last_cursor_applied:
               type: integer
               format: int64
               minimum: 0
+              description: Last juno-scan event cursor applied. Not monotonic; it resets to 0 when juno-scan rotates its event_epoch (on every juno-scan restart or journal rewrite) and the journal is replayed.
             last_event_at:
               anyOf:
                 - $ref: "#/components/schemas/Timestamp"
@@ -1597,6 +1599,33 @@ components:
         - type: object
           required: [restarts]
           properties:
+            scanner:
+              type: object
+              description: Admin-only juno-scan health details, added to the public scanner fields when juno-scan reports them. Served from a short-lived cache.
+              properties:
+                status:
+                  type: string
+                  description: juno-scan health status. "degraded" (for example wallet history not backfilled) still counts as connected.
+                ready:
+                  type: boolean
+                  description: juno-scan readiness.
+                scanned_height:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  description: Last block height scanned by juno-scan.
+                scanner_lag:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  description: Blocks between the node tip and juno-scan.
+                event_epoch:
+                  type: string
+                  pattern: "^[0-9a-f]{64}$"
+                  description: Current juno-scan event journal epoch.
+                history_complete:
+                  type: boolean
+                  description: Whether juno-scan has complete wallet history. Stays false without an explicit backfill.
             restarts:
               type: object
               required: [junocashd_restarts_detected]
